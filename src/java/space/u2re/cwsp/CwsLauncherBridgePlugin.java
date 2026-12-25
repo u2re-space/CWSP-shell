@@ -13,6 +13,7 @@ import android.app.Activity;
 import android.app.WallpaperColors;
 import android.app.WallpaperManager;
 import android.content.ClipData;
+import android.content.ClipDescription;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
@@ -690,10 +691,45 @@ public class CwsLauncherBridgePlugin extends Plugin {
     }
 
     private JSObject clipboardRead(String channel) {
-        String text = readClipboardPreferHttpUrl(getContext());
+        Context context = getContext();
+        String text = readClipboardPreferHttpUrl(context);
         JSObject r = baseResult(true, channel);
         JSObject echo = new JSObject();
         echo.put("text", text != null ? text : "");
+        /* WHY: "Paste as Wallpaper" needs image URI / MIME from ClipData, not only plain text. */
+        try {
+            ClipboardManager cm =
+                    (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null && cm.hasPrimaryClip()) {
+                ClipData clip = cm.getPrimaryClip();
+                ClipDescription desc = cm.getPrimaryClipDescription();
+                if (desc != null && desc.getMimeTypeCount() > 0) {
+                    String mime = desc.getMimeType(0);
+                    if (mime != null && !mime.isEmpty()) {
+                        echo.put("mime", mime);
+                        echo.put("type", mime);
+                    }
+                }
+                if (clip != null && clip.getItemCount() > 0) {
+                    ClipData.Item item = clip.getItemAt(0);
+                    if (item != null) {
+                        Uri uri = item.getUri();
+                        if (uri == null && item.getIntent() != null) uri = item.getIntent().getData();
+                        if (uri != null) echo.put("uri", uri.toString());
+                        CharSequence html = item.getHtmlText();
+                        if (html != null && html.length() > 0) echo.put("html", html.toString());
+                        if (text == null || text.isEmpty()) {
+                            CharSequence plain = item.getText();
+                            if (plain != null && !TextUtils.isEmpty(plain)) {
+                                echo.put("text", plain.toString());
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            /* clipboard metadata optional — keep text behavior */
+        }
         r.put("echo", echo);
         return r;
     }
