@@ -117,7 +117,7 @@
         "vite-plugin-static-copy": ">=4.1.1",
         "vite-tsconfig-paths": ">=6.1.1"
     },
-    "version": "0.0.263",
+    "version": "0.0.266",
     "dependencies": {
         "katex": "0.19.1"
     }
