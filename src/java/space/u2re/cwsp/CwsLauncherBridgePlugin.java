@@ -369,7 +369,8 @@ public class CwsLauncherBridgePlugin extends Plugin {
                 || "storage:read-uri".equals(channel)
                 || "storage:mkdir".equals(channel) || "storage:rename".equals(channel)
                 || "storage:copy".equals(channel) || "storage:move".equals(channel)
-                || "storage:zip".equals(channel) || "storage:share-many".equals(channel)) {
+                || "storage:zip".equals(channel) || "storage:share-many".equals(channel)
+                || "storage:install-apk".equals(channel)) {
             if (storageHost == null) storageHost = new CwsStorageHost(this);
             final String ch = channel;
             final JSObject pl = payload != null ? payload : new JSObject();
@@ -604,6 +605,7 @@ public class CwsLauncherBridgePlugin extends Plugin {
             case "storage:write-uri":
             case "storage:uri":
             case "storage:open":
+            case "storage:install-apk":
             case "storage:share":
             case "storage:delete":
             case "storage:realpath":
@@ -625,6 +627,7 @@ public class CwsLauncherBridgePlugin extends Plugin {
                 if ("storage:write-uri".equals(channel)) return storageHost.writeUri(payload);
                 if ("storage:uri".equals(channel)) return storageHost.uri(payload);
                 if ("storage:open".equals(channel)) return storageHost.open(payload);
+                if ("storage:install-apk".equals(channel)) return storageHost.installApk(payload);
                 if ("storage:share".equals(channel)) return storageHost.share(payload);
                 if ("storage:delete".equals(channel)) return storageHost.delete(payload);
                 if ("storage:realpath".equals(channel)) return storageHost.realPath(payload);

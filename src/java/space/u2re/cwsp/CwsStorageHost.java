@@ -1443,6 +1443,48 @@ public final class CwsStorageHost {
                 ctx, uri, "", true, title, LauncherCoordinator.systemOpenMime(name, mime));
     }
 
+    /**
+     * WHY: Explorer context menu installs a local APK through the same
+     * REQUEST_INSTALL_PACKAGES path as Settings updates, using the existing
+     * storage resolver for /sdcard and SAF documents.
+     */
+    JSObject installApk(JSObject payload) {
+        String channel = "storage:install-apk";
+        JSObject resolved = uri(payload);
+        boolean ok = false;
+        try {
+            ok = resolved.getBoolean("ok", false);
+        } catch (Exception ignored) {
+            /* Capacitor JSObject */
+        }
+        JSObject echo = null;
+        try {
+            echo = resolved.getJSObject("echo");
+        } catch (Exception ignored) {
+            /* optional */
+        }
+        String uri = echo != null ? echo.getString("uri", "") : "";
+        if (!ok || uri == null || uri.isEmpty()) {
+            String err = echo != null ? echo.getString("error", "not a file") : "not a file";
+            if ("all-files-required".equals(err)) requestAllFiles();
+            return fail(channel, err != null && !err.isEmpty() ? err : "not a file");
+        }
+        Context ctx = plugin.getContext();
+        if (ctx == null) return fail(channel, "no context");
+        String name = echo.getString("name", "");
+        if (name == null || name.trim().isEmpty()) {
+            String path = payload != null ? payload.getString("path", "") : "";
+            int slash = path != null ? path.lastIndexOf('/') : -1;
+            name = slash >= 0 ? path.substring(slash + 1) : path;
+        }
+        return AppUpdateHelper.installLocalApk(
+                ctx,
+                plugin.getActivity(),
+                Uri.parse(uri),
+                name
+        );
+    }
+
     JSObject allFilesStatus() {
         JSObject r = base(true, "storage:all-files-status");
         JSObject echo = new JSObject();

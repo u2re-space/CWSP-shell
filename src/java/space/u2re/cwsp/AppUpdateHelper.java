@@ -9,6 +9,7 @@
 package space.u2re.cwsp;
 
 import android.app.Activity;
+import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
@@ -394,6 +395,78 @@ final class AppUpdateHelper {
         } catch (Exception e) {
             Log.w(TAG, "install failed", e);
             return fail("app:update:install", e.getMessage() != null ? e.getMessage() : e.toString());
+        }
+    }
+
+    /**
+     * Install a local APK chosen in Explorer. Copies to the shared cache dir so
+     * FileProvider grants the system installer read access regardless of whether
+     * the source is /sdcard or a SAF document.
+     */
+    static JSObject installLocalApk(Context context, Activity activity, Uri sourceUri, String name) {
+        String channel = "storage:install-apk";
+        JSObject r = base(true, channel);
+        try {
+            if (context == null || sourceUri == null) return fail(channel, "no file");
+            String fileName = name != null ? name.trim() : "";
+            if (!fileName.toLowerCase(Locale.ROOT).endsWith(".apk")) {
+                return fail(channel, "Not an APK file");
+            }
+            if (!canRequestPackageInstalls(context)) {
+                openInstallPermissionSettings(context, activity);
+                return fail(channel, "Install unknown apps permission required — opened system settings");
+            }
+            File dir = new File(context.getCacheDir(), "cwsp/apk");
+            if (!dir.exists() && !dir.mkdirs()) {
+                return fail(channel, "cannot create apk cache dir");
+            }
+            File dest = new File(dir, "explorer-" + System.currentTimeMillis() + ".apk");
+            try (InputStream in = context.getContentResolver().openInputStream(sourceUri);
+                 FileOutputStream fos = new FileOutputStream(dest)) {
+                if (in == null) {
+                    //noinspection ResultOfMethodCallIgnored
+                    dest.delete();
+                    return fail(channel, "cannot read APK");
+                }
+                byte[] buf = new byte[16 * 1024];
+                int n;
+                while ((n = in.read(buf)) > 0) fos.write(buf, 0, n);
+                fos.flush();
+            } catch (Exception e) {
+                //noinspection ResultOfMethodCallIgnored
+                dest.delete();
+                throw e;
+            }
+            if (!dest.isFile() || dest.length() < 64) {
+                //noinspection ResultOfMethodCallIgnored
+                dest.delete();
+                return fail(channel, "APK is empty or too small");
+            }
+            Uri uri = FileProvider.getUriForFile(
+                    context,
+                    context.getPackageName() + ".fileprovider",
+                    dest
+            );
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(uri, "application/vnd.android.package-archive");
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            intent.setClipData(ClipData.newRawUri(fileName, uri));
+            if (activity != null) {
+                activity.startActivity(intent);
+            } else {
+                context.startActivity(intent);
+            }
+            JSObject echo = new JSObject();
+            echo.put("name", fileName);
+            echo.put("path", dest.getAbsolutePath());
+            putVersionCode(echo, "size", dest.length());
+            echo.put("launchedInstaller", true);
+            r.put("echo", echo);
+            return r;
+        } catch (Exception e) {
+            Log.w(TAG, "local install failed", e);
+            return fail(channel, e.getMessage() != null ? e.getMessage() : e.toString());
         }
     }
 
