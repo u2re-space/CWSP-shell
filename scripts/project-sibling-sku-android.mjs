@@ -155,6 +155,14 @@ function projectSku(skuName) {
     const capAndroidGroovy = capAndroidRels
         .map((rel) => `    new File(settingsDir, '${rel}')`)
         .join(",\n");
+    const widgetKitRels = [
+        posixRel(android, path.join(SHELL_ROOT, "node_modules/@capgo/capacitor-widget-kit/android")),
+        posixRel(android, path.join(workspaceRoot, "node_modules/@capgo/capacitor-widget-kit/android")),
+        posixRel(android, path.join(appRoot, "node_modules/@capgo/capacitor-widget-kit/android"))
+    ];
+    const widgetKitGroovy = widgetKitRels
+        .map((rel) => `    new File(settingsDir, '${rel}')`)
+        .join(",\n");
     const apkOut = posixRel(android, path.join(appRoot, "build/capacitor/apk"));
 
     fs.writeFileSync(
@@ -208,6 +216,16 @@ if (capAndroid == null) {
 include ':capacitor-android'
 project(':capacitor-android').projectDir = capAndroid
 println "[cwsp-${spec.sku}] capacitor-android → \${capAndroid}"
+
+def widgetKitCandidates = [
+${widgetKitGroovy}
+]
+def widgetKitAndroid = widgetKitCandidates.collect { it.canonicalFile }.find { it.exists() }
+if (widgetKitAndroid != null) {
+    include ':capgo-capacitor-widget-kit'
+    project(':capgo-capacitor-widget-kit').projectDir = widgetKitAndroid
+    println "[cwsp-${spec.sku}] capacitor-widget-kit → \${widgetKitAndroid}"
+}
 `
     );
 
@@ -303,6 +321,9 @@ dependencies {
     implementation "androidx.core:core:\$androidxCoreVersion"
     implementation project(':capacitor-android')
     implementation project(':capacitor-cordova-android-plugins')
+    if (findProject(':capgo-capacitor-widget-kit') != null) {
+        implementation project(':capgo-capacitor-widget-kit')
+    }
 }
 
 apply from: 'capacitor.build.gradle'

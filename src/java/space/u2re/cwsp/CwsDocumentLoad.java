@@ -74,7 +74,22 @@ final class CwsDocumentLoad {
         String path = raw != null ? raw.trim() : "";
         String root = "sdcard";
         String rel = path;
-        if (path.equals("/saf") || path.startsWith("/saf/")) {
+        String mountId = "";
+        if (path.startsWith("/saf-mounts/")) {
+            root = "saf";
+            String rest = path.substring("/saf-mounts/".length());
+            int cut = rest.indexOf('/');
+            if (cut >= 0) {
+                mountId = rest.substring(0, cut);
+                rel = rest.substring(cut);
+            } else {
+                mountId = rest;
+                rel = "/";
+            }
+        } else if (path.equals("/saf-mounts")) {
+            root = "saf";
+            rel = "/";
+        } else if (path.equals("/saf") || path.startsWith("/saf/")) {
             root = "saf";
             rel = path.length() <= 5 ? "/" : path.substring(5);
         } else if (path.equals("/sdcard") || path.startsWith("/sdcard/")) {
@@ -84,6 +99,7 @@ final class CwsDocumentLoad {
         JSObject pl = new JSObject();
         pl.put("root", root);
         pl.put("path", rel);
+        if (!mountId.isEmpty()) pl.put("mountId", mountId);
         return storage.read(pl);
     }
 

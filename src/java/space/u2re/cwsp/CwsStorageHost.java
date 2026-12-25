@@ -38,6 +38,9 @@ import android.util.Base64;
 
 import androidx.core.content.FileProvider;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
@@ -48,6 +51,8 @@ import java.io.PushbackInputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.nio.charset.StandardCharsets;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 /**
  * Native storage for Explorer: {@code /sdcard/} via {@code MANAGE_EXTERNAL_STORAGE}
@@ -60,7 +65,21 @@ public final class CwsStorageHost {
     static final int REQ_OPEN = 0x534F;
     private static final String PREFS = "cwsp_storage";
     private static final String KEY_SAF = "saf_tree_uri";
+    private static final String KEY_SAF_MOUNTS = "saf_mounts_json";
     private static final long MAX_WRITE_BYTES = 16L * 1024 * 1024;
+
+    /** One persisted SAF tree. `id` is stable and used by `/saf-mounts/<id>/`. */
+    private static final class SafMount {
+        final String id;
+        final String uri;
+        final String label;
+
+        SafMount(String id, String uri, String label) {
+            this.id = id;
+            this.uri = uri;
+            this.label = label;
+        }
+    }
 
     private static CwsStorageHost instance;
 
@@ -107,7 +126,13 @@ public final class CwsStorageHost {
                         | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
                         | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
         try {
-            activity.startActivityForResult(intent, REQ_SAF);
+            /* WHY: Capacitor 8 Activity Result API — raw startActivityForResult may not
+             * deliver OPEN_DOCUMENT_TREE back to handleOnActivityResult (same as Save/Open). */
+            if (plugin instanceof CwsLauncherBridgePlugin) {
+                ((CwsLauncherBridgePlugin) plugin).startStoragePickSaf(call, intent);
+            } else {
+                activity.startActivityForResult(intent, REQ_SAF);
+            }
         } catch (Exception e) {
             Log.w(TAG, "OPEN_DOCUMENT_TREE failed", e);
             pendingPick = null;
@@ -116,7 +141,12 @@ public final class CwsStorageHost {
     }
 
     void onActivityResult(int requestCode, int resultCode, Intent data) {
-        PluginCall call = pendingPick;
+        finishPickSaf(pendingPick, resultCode, data);
+    }
+
+    /** Finish ACTION_OPEN_DOCUMENT_TREE; resolve the Activity Result PluginCall directly. */
+    void finishPickSaf(PluginCall call, int resultCode, Intent data) {
+        if (call == null) call = pendingPick;
         pendingPick = null;
         if (call == null) return;
         if (resultCode != Activity.RESULT_OK || data == null || data.getData() == null) {
@@ -125,26 +155,350 @@ public final class CwsStorageHost {
         }
         Uri tree = data.getData();
         Context ctx = plugin.getContext();
+        String uri = tree.toString();
+        SafMount mount = makeSafMount(uri);
         if (ctx != null) {
             int flags = data.getFlags()
                     & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            if (flags == 0) {
+                flags = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+            }
             try {
                 ctx.getContentResolver().takePersistableUriPermission(tree, flags);
             } catch (Exception e) {
                 Log.w(TAG, "takePersistableUriPermission failed", e);
             }
-            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                    .edit()
-                    .putString(KEY_SAF, tree.toString())
-                    .apply();
+            List<SafMount> mounts = readSafMounts();
+            mounts.removeIf(m -> uri.equals(m.uri));
+            mounts.add(0, mount);
+            persistSafMounts(mounts);
         }
         JSObject r = base(true, "storage:pick-saf");
         JSObject echo = new JSObject();
-        echo.put("uri", tree.toString());
-        echo.put("treeUri", tree.toString());
-        echo.put("incomingDir", tree.toString());
+        echo.put("uri", uri);
+        echo.put("treeUri", uri);
+        echo.put("incomingDir", uri);
+        echo.put("id", mount.id);
+        echo.put("label", mount.label);
+        echo.put("path", "/saf-mounts/" + mount.id + "/");
         r.put("echo", echo);
         call.resolve(r);
+    }
+
+    /** Provider display names may be full remote paths (SFTP-documents etc.). */
+    private static String safLeafName(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim().replace('\\', '/');
+        while (s.endsWith("/")) s = s.substring(0, s.length() - 1);
+        if (s.isEmpty()) return "";
+        int slash = s.lastIndexOf('/');
+        if (slash >= 0) s = s.substring(slash + 1);
+        return s.trim();
+    }
+
+    private static String safSlug(String raw) {
+        String s = raw != null ? raw.toLowerCase(java.util.Locale.US) : "";
+        s = s.replaceAll("[^a-z0-9]+", "-");
+        while (s.startsWith("-")) s = s.substring(1);
+        while (s.endsWith("-")) s = s.substring(0, s.length() - 1);
+        if (s.isEmpty()) s = "mount";
+        if (s.length() > 24) s = s.substring(0, 24);
+        while (s.endsWith("-")) s = s.substring(0, s.length() - 1);
+        return s.isEmpty() ? "mount" : s;
+    }
+
+    private static String legacySafId(String uri) {
+        String raw = uri != null ? uri.trim() : "";
+        return "saf-" + Integer.toHexString(raw.hashCode() & 0x7fffffff);
+    }
+
+    private static boolean safNameMatches(String wanted, String display) {
+        String w = wanted != null ? wanted.trim() : "";
+        String d = display != null ? display.trim() : "";
+        if (w.isEmpty() || d.isEmpty()) return false;
+        if (w.equals(d)) return true;
+        String wl = safLeafName(w);
+        String dl = safLeafName(d);
+        return !wl.isEmpty() && wl.equals(dl);
+    }
+
+    private static boolean safMimeIsDirectory(String mime) {
+        if (mime == null) return false;
+        String m = mime.trim().toLowerCase(java.util.Locale.US);
+        return DocumentsContract.Document.MIME_TYPE_DIR.equalsIgnoreCase(m)
+                || "resource/folder".equals(m)
+                || "inode/directory".equals(m)
+                || m.endsWith("/directory");
+    }
+
+    /** Read by column name — some providers (SFTP-documents) ignore projection order. */
+    private static String cursorText(Cursor cursor, String column) {
+        if (cursor == null || column == null) return "";
+        int idx = cursor.getColumnIndex(column);
+        if (idx < 0) return "";
+        try {
+            if (cursor.isNull(idx)) return "";
+            String value = cursor.getString(idx);
+            return value != null ? value : "";
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
+    private static long cursorLong(Cursor cursor, String column, long fallback) {
+        if (cursor == null || column == null) return fallback;
+        int idx = cursor.getColumnIndex(column);
+        if (idx < 0) return fallback;
+        try {
+            if (cursor.isNull(idx)) return fallback;
+            return cursor.getLong(idx);
+        } catch (Exception ignored) {
+            try {
+                String raw = cursor.getString(idx);
+                if (raw != null && !raw.trim().isEmpty()) return Long.parseLong(raw.trim());
+            } catch (Exception ignored2) {
+                /* optional column */
+            }
+            return fallback;
+        }
+    }
+
+    private SafMount makeSafMount(String uri) {
+        String raw = uri != null ? uri.trim() : "";
+        String leaf = "";
+        String label = "";
+        try {
+            Uri tree = Uri.parse(raw);
+            String docId = DocumentsContract.getTreeDocumentId(tree);
+            if (docId != null && !docId.isEmpty()) {
+                if (docId.startsWith("primary:") || docId.startsWith("home:")) {
+                    String rel = docId.substring(docId.indexOf(':') + 1);
+                    while (rel.startsWith("/")) rel = rel.substring(1);
+                    while (rel.endsWith("/")) rel = rel.substring(0, rel.length() - 1);
+                    leaf = safLeafName(rel);
+                    label = !leaf.isEmpty()
+                            ? leaf
+                            : ("primary".equalsIgnoreCase(docId.substring(0, docId.indexOf(':')))
+                                    || "home".equalsIgnoreCase(docId.substring(0, docId.indexOf(':')))
+                                    ? "Internal storage" : "SAF folder");
+                } else {
+                    int slash = docId.indexOf('/');
+                    boolean remoteLike = docId.contains("@") && docId.contains(":");
+                    String hostPart = slash > 0 ? docId.substring(0, slash) : (remoteLike && slash < 0 ? docId : "");
+                    String tail = slash >= 0 ? docId.substring(slash + 1) : (remoteLike && slash < 0 ? "" : docId);
+                    while (tail.startsWith("/")) tail = tail.substring(1);
+                    while (tail.endsWith("/")) tail = tail.substring(0, tail.length() - 1);
+                    leaf = safLeafName(tail);
+                    if (leaf.isEmpty() && remoteLike && slash < 0) leaf = safLeafName(docId);
+                    boolean remote = !hostPart.isEmpty()
+                            && (hostPart.contains("@") || hostPart.contains(":"));
+                    if (remote) {
+                        String remotePath = tail.isEmpty() ? "" : "/" + tail;
+                        if (leaf.isEmpty()) {
+                            label = hostPart;
+                        } else if (remotePath.isEmpty()) {
+                            label = hostPart + " · " + leaf;
+                        } else {
+                            label = hostPart + " · " + remotePath;
+                        }
+                        if (label.length() > 72) label = label.substring(0, 69) + "...";
+                    } else {
+                        int colon = docId.indexOf(':');
+                        String volume = colon >= 0 ? docId.substring(0, colon) : "";
+                        String rel = colon >= 0 ? docId.substring(colon + 1) : docId;
+                        while (rel.startsWith("/")) rel = rel.substring(1);
+                        while (rel.endsWith("/")) rel = rel.substring(0, rel.length() - 1);
+                        leaf = safLeafName(rel);
+                        if (!leaf.isEmpty()) {
+                            label = leaf;
+                        } else if ("primary".equalsIgnoreCase(volume) || "home".equalsIgnoreCase(volume)) {
+                            label = "Internal storage";
+                        } else {
+                            label = !volume.isEmpty() ? volume : "SAF folder";
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            /* label fallback below */
+        }
+        if (label == null || label.isEmpty()) label = "SAF folder";
+        String slug = safSlug(!leaf.isEmpty() ? leaf : label);
+        String hash = Integer.toHexString(raw.hashCode() & 0x7fffffff);
+        if (hash.length() > 4) hash = hash.substring(0, 4);
+        String id = "saf-" + slug + "-" + hash;
+        return new SafMount(id, raw, label);
+    }
+
+    private List<SafMount> readSafMounts() {
+        List<SafMount> out = new ArrayList<>();
+        Context ctx = plugin.getContext();
+        if (ctx == null) return out;
+        SharedPreferences prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        String raw = prefs.getString(KEY_SAF_MOUNTS, "");
+        boolean changed = false;
+        if (raw != null && !raw.trim().isEmpty()) {
+            try {
+                JSONArray arr = new JSONArray(raw);
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject row = arr.optJSONObject(i);
+                    if (row == null) continue;
+                    String uri = row.optString("uri", "").trim();
+                    if (uri.isEmpty()) continue;
+                    String id = row.optString("id", "").trim();
+                    String label = row.optString("label", "").trim();
+                    int version = row.optInt("v", 0);
+                    if (version < 2) {
+                        SafMount fresh = makeSafMount(uri);
+                        id = fresh.id;
+                        label = fresh.label;
+                        changed = true;
+                    } else {
+                        if (id.isEmpty()) {
+                            id = makeSafMount(uri).id;
+                            changed = true;
+                        }
+                        if (label.isEmpty()) {
+                            label = makeSafMount(uri).label;
+                            changed = true;
+                        }
+                    }
+                    out.add(new SafMount(id, uri, label));
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "readSafMounts failed", e);
+            }
+        }
+        if (out.isEmpty()) {
+            String legacy = prefs.getString(KEY_SAF, "");
+            if (legacy != null && !legacy.trim().isEmpty()) {
+                out.add(makeSafMount(legacy.trim()));
+                persistSafMounts(out);
+            }
+        } else if (changed) {
+            persistSafMounts(out);
+        }
+        return out;
+    }
+
+    private void persistSafMounts(List<SafMount> mounts) {
+        Context ctx = plugin.getContext();
+        if (ctx == null) return;
+        JSONArray arr = new JSONArray();
+        if (mounts != null) {
+            for (SafMount m : mounts) {
+                if (m == null || m.uri == null || m.uri.isEmpty()) continue;
+                try {
+                    JSONObject row = new JSONObject();
+                    row.put("id", m.id);
+                    row.put("uri", m.uri);
+                    row.put("label", m.label);
+                    row.put("v", 2);
+                    arr.put(row);
+                } catch (Exception ignored) {
+                    /* skip malformed */
+                }
+            }
+        }
+        SharedPreferences.Editor ed = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit();
+        ed.putString(KEY_SAF_MOUNTS, arr.toString());
+        if (mounts != null && !mounts.isEmpty()) {
+            ed.putString(KEY_SAF, mounts.get(0).uri);
+        } else {
+            ed.remove(KEY_SAF);
+        }
+        ed.apply();
+    }
+
+    /** Resolve the SAF tree for a payload (mountId/tree or legacy primary). */
+    private String resolveSafTree(JSObject payload) {
+        String mountId = payload != null ? payload.getString("mountId", "") : "";
+        if (mountId == null) mountId = "";
+        mountId = mountId.trim();
+        if (mountId.isEmpty() && payload != null) {
+            mountId = String.valueOf(payload.optString("treeId", "")).trim();
+        }
+        String treeUri = payload != null ? payload.getString("tree", "") : "";
+        if (treeUri == null) treeUri = "";
+        treeUri = treeUri.trim();
+        if (treeUri.isEmpty() && payload != null) {
+            treeUri = String.valueOf(payload.optString("treeUri", "")).trim();
+        }
+        List<SafMount> mounts = readSafMounts();
+        if (!mountId.isEmpty()) {
+            for (SafMount m : mounts) {
+                if (mountId.equals(m.id)) return m.uri;
+            }
+            for (SafMount m : mounts) {
+                if (mountId.equals(legacySafId(m.uri))) return m.uri;
+            }
+            return "";
+        }
+        if (!treeUri.isEmpty()) {
+            for (SafMount m : mounts) {
+                if (treeUri.equals(m.uri)) return m.uri;
+            }
+            return "";
+        }
+        return readSafUri();
+    }
+
+    /** List persisted SAF mounts for Explorer settings/mounts root. */
+    JSObject safMounts() {
+        JSObject r = base(true, "storage:saf-mounts");
+        JSObject echo = new JSObject();
+        JSArray arr = new JSArray();
+        List<SafMount> mounts = readSafMounts();
+        for (int i = 0; i < mounts.size(); i++) {
+            SafMount m = mounts.get(i);
+            JSObject row = new JSObject();
+            row.put("id", m.id);
+            row.put("label", m.label);
+            row.put("uri", m.uri);
+            row.put("path", "/saf-mounts/" + m.id + "/");
+            row.put("primary", i == 0);
+            arr.put(row);
+        }
+        echo.put("mounts", arr);
+        r.put("echo", echo);
+        return r;
+    }
+
+    /** Forget one persisted SAF mount and release its persistable URI grant. */
+    JSObject removeSafMount(JSObject payload) {
+        String id = payload != null ? payload.getString("id", "") : "";
+        if (id == null) id = "";
+        id = id.trim();
+        String uri = payload != null ? payload.getString("uri", "") : "";
+        if (uri == null) uri = "";
+        uri = uri.trim();
+        List<SafMount> mounts = readSafMounts();
+        SafMount removed = null;
+        for (int i = mounts.size() - 1; i >= 0; i--) {
+            SafMount m = mounts.get(i);
+            if ((!id.isEmpty() && id.equals(m.id)) || (!uri.isEmpty() && uri.equals(m.uri))) {
+                removed = m;
+                mounts.remove(i);
+            }
+        }
+        if (removed == null) return fail("storage:remove-saf-mount", "not found");
+        persistSafMounts(mounts);
+        Context ctx = plugin.getContext();
+        if (ctx != null) {
+            try {
+                ctx.getContentResolver().releasePersistableUriPermission(
+                        Uri.parse(removed.uri),
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            } catch (Exception ignored) {
+                /* permission may not be persistable or already released */
+            }
+        }
+        JSObject r = base(true, "storage:remove-saf-mount");
+        JSObject echo = new JSObject();
+        echo.put("removed", true);
+        echo.put("id", removed.id);
+        r.put("echo", echo);
+        return r;
     }
 
     /**
@@ -606,7 +960,7 @@ public final class CwsStorageHost {
     JSObject list(JSObject payload) {
         String root = payload != null ? payload.getString("root", "sdcard") : "sdcard";
         String path = payload != null ? payload.getString("path", "/") : "/";
-        if ("saf".equals(root)) return listSaf(path);
+        if ("saf".equals(root)) return listSaf(path, resolveSafTree(payload));
         return listSdcard(path);
     }
 
@@ -614,7 +968,7 @@ public final class CwsStorageHost {
     JSObject read(JSObject payload) {
         String root = payload != null ? payload.getString("root", "sdcard") : "sdcard";
         String path = payload != null ? payload.getString("path", "/") : "/";
-        if ("saf".equals(root)) return readSaf(path);
+        if ("saf".equals(root)) return readSaf(path, resolveSafTree(payload));
         return readSdcard(path);
     }
 
@@ -622,7 +976,7 @@ public final class CwsStorageHost {
     JSObject uri(JSObject payload) {
         String root = payload != null ? payload.getString("root", "sdcard") : "sdcard";
         String path = payload != null ? payload.getString("path", "/") : "/";
-        if ("saf".equals(root)) return uriSaf(path);
+        if ("saf".equals(root)) return uriSaf(path, resolveSafTree(payload));
         return uriSdcard(path);
     }
 
@@ -719,7 +1073,7 @@ public final class CwsStorageHost {
     JSObject delete(JSObject payload) {
         String root = payload != null ? payload.getString("root", "sdcard") : "sdcard";
         String path = payload != null ? payload.getString("path", "/") : "/";
-        if ("saf".equals(root)) return deleteSaf(path);
+        if ("saf".equals(root)) return deleteSaf(path, resolveSafTree(payload));
         return deleteSdcard(path);
     }
 
@@ -791,7 +1145,7 @@ public final class CwsStorageHost {
         if (mime == null || mime.trim().isEmpty()) mime = "text/markdown";
         byte[] bytes = decodeWritePayload(payload);
         if (bytes.length > MAX_WRITE_BYTES) return fail("storage:write", "too large");
-        if ("saf".equals(root)) return writeSaf(path, bytes, mime);
+        if ("saf".equals(root)) return writeSaf(path, bytes, mime, resolveSafTree(payload));
         return writeSdcard(path, bytes);
     }
 
@@ -982,7 +1336,7 @@ public final class CwsStorageHost {
         JSObject echo = new JSObject();
         echo.put("root", root);
         if ("saf".equals(root)) {
-            JSObject uri = uriSaf(path);
+            JSObject uri = uriSaf(path, resolveSafTree(payload));
             JSObject uriEcho = null;
             try {
                 uriEcho = uri.getJSObject("echo");
@@ -1274,11 +1628,11 @@ public final class CwsStorageHost {
         return r;
     }
 
-    private JSObject uriSaf(String path) {
+    private JSObject uriSaf(String path, String stored) {
         JSObject r = base(true, "storage:uri");
         JSObject echo = new JSObject();
         echo.put("root", "saf");
-        String stored = readSafUri();
+        if (stored == null) stored = "";
         if (stored.isEmpty()) {
             echo.put("error", "No SAF tree mounted.");
             r.put("ok", false);
@@ -1351,11 +1705,11 @@ public final class CwsStorageHost {
         return r;
     }
 
-    private JSObject readSaf(String path) {
+    private JSObject readSaf(String path, String stored) {
         JSObject r = base(true, "storage:read");
         JSObject echo = new JSObject();
         echo.put("root", "saf");
-        String stored = readSafUri();
+        if (stored == null) stored = "";
         if (stored.isEmpty()) {
             echo.put("error", "No SAF tree mounted.");
             r.put("ok", false);
@@ -1554,11 +1908,11 @@ public final class CwsStorageHost {
                     null, null, null)) {
                 if (cursor == null) break;
                 while (cursor.moveToNext()) {
-                    String name = cursor.getString(1);
-                    String mime = cursor.getString(2);
-                    boolean isDir = DocumentsContract.Document.MIME_TYPE_DIR.equals(mime);
-                    if (seg.equals(name) && (wantFile ? !isDir : isDir)) {
-                        next = cursor.getString(0);
+                    String name = cursorText(cursor, DocumentsContract.Document.COLUMN_DISPLAY_NAME);
+                    String mime = cursorText(cursor, DocumentsContract.Document.COLUMN_MIME_TYPE);
+                    boolean isDir = safMimeIsDirectory(mime);
+                    if (safNameMatches(seg, name) && (wantFile ? !isDir : isDir)) {
+                        next = cursorText(cursor, DocumentsContract.Document.COLUMN_DOCUMENT_ID);
                         break;
                     }
                 }
@@ -1606,11 +1960,11 @@ public final class CwsStorageHost {
         return r;
     }
 
-    private JSObject deleteSaf(String path) {
+    private JSObject deleteSaf(String path, String stored) {
         JSObject r = base(true, "storage:delete");
         JSObject echo = new JSObject();
         echo.put("root", "saf");
-        String stored = readSafUri();
+        if (stored == null) stored = "";
         if (stored.isEmpty()) return fail("storage:delete", "No SAF tree mounted.");
         if (path == null || path.isEmpty() || "/".equals(path)) {
             return fail("storage:delete", "refused");
@@ -1620,13 +1974,17 @@ public final class CwsStorageHost {
         try {
             Uri tree = Uri.parse(stored);
             ContentResolver cr = ctx.getContentResolver();
-            String docId = walkSafAnyDocumentId(cr, tree, path);
-            if (docId == null) return fail("storage:delete", "not found");
-            String treeId = DocumentsContract.getTreeDocumentId(tree);
-            if (docId.equals(treeId)) return fail("storage:delete", "refused");
-            Uri doc = DocumentsContract.buildDocumentUriUsingTree(tree, docId);
-            boolean ok = DocumentsContract.deleteDocument(cr, doc);
+            StorageLoc loc = new StorageLoc("saf", stored, normalizeRelPath(path));
+            if (loc.path.isEmpty()) return fail("storage:delete", "refused");
+            String kind = locationKind(loc, cr);
+            if (kind.isEmpty()) return fail("storage:delete", "not found");
+            SafNode node = safNode(cr, stored, loc.path);
+            if (node != null && node.docId.equals(DocumentsContract.getTreeDocumentId(tree))) {
+                return fail("storage:delete", "refused");
+            }
+            boolean ok = deleteLocationRecursive(loc, cr);
             echo.put("deleted", ok);
+            echo.put("kind", kind);
             echo.put("name", lastPathSegment(path));
             if (!ok) {
                 echo.put("error", "delete failed");
@@ -1680,12 +2038,12 @@ public final class CwsStorageHost {
                     null, null, null)) {
                 if (cursor == null) return null;
                 while (cursor.moveToNext()) {
-                    String name = cursor.getString(1);
-                    String mime = cursor.getString(2);
-                    boolean isDir = DocumentsContract.Document.MIME_TYPE_DIR.equals(mime);
-                    if (!seg.equals(name)) continue;
+                    String name = cursorText(cursor, DocumentsContract.Document.COLUMN_DISPLAY_NAME);
+                    String mime = cursorText(cursor, DocumentsContract.Document.COLUMN_MIME_TYPE);
+                    boolean isDir = safMimeIsDirectory(mime);
+                    if (!safNameMatches(seg, name)) continue;
                     if (!last && !isDir) continue;
-                    next = cursor.getString(0);
+                    next = cursorText(cursor, DocumentsContract.Document.COLUMN_DOCUMENT_ID);
                     break;
                 }
             }
@@ -1729,11 +2087,11 @@ public final class CwsStorageHost {
         return r;
     }
 
-    private JSObject listSaf(String path) {
+    private JSObject listSaf(String path, String stored) {
         JSObject r = base(true, "storage:list");
         JSObject echo = new JSObject();
         echo.put("root", "saf");
-        String stored = readSafUri();
+        if (stored == null) stored = "";
         echo.put("incomingDir", stored);
         if (stored.isEmpty()) {
             echo.put("entries", new JSArray());
@@ -1780,10 +2138,10 @@ public final class CwsStorageHost {
                     null, null, null)) {
                 if (cursor == null) break;
                 while (cursor.moveToNext()) {
-                    String name = cursor.getString(1);
-                    String mime = cursor.getString(2);
-                    if (seg.equals(name) && DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
-                        next = cursor.getString(0);
+                    String name = cursorText(cursor, DocumentsContract.Document.COLUMN_DISPLAY_NAME);
+                    String mime = cursorText(cursor, DocumentsContract.Document.COLUMN_MIME_TYPE);
+                    if (safNameMatches(seg, name) && safMimeIsDirectory(mime)) {
+                        next = cursorText(cursor, DocumentsContract.Document.COLUMN_DOCUMENT_ID);
                         break;
                     }
                 }
@@ -1808,14 +2166,19 @@ public final class CwsStorageHost {
             if (cursor == null) return entries;
             while (cursor.moveToNext()) {
                 JSObject row = new JSObject();
-                String name = cursor.getString(0);
-                String mime = cursor.getString(1);
-                if (name == null || name.isEmpty()) continue;
+                String display = cursorText(cursor, DocumentsContract.Document.COLUMN_DISPLAY_NAME);
+                String docId = cursorText(cursor, DocumentsContract.Document.COLUMN_DOCUMENT_ID);
+                if (display.isEmpty()) display = docId;
+                String name = safLeafName(display);
+                if (name.isEmpty()) name = display;
+                if (name.isEmpty()) continue;
+                String mime = cursorText(cursor, DocumentsContract.Document.COLUMN_MIME_TYPE);
                 row.put("name", name);
-                row.put("kind", DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)
-                        ? "directory" : "file");
-                if (!cursor.isNull(2)) row.put("size", cursor.getLong(2));
-                if (!cursor.isNull(3)) row.put("lastModified", cursor.getLong(3));
+                row.put("kind", safMimeIsDirectory(mime) ? "directory" : "file");
+                long size = cursorLong(cursor, DocumentsContract.Document.COLUMN_SIZE, -1L);
+                if (size >= 0L) row.put("size", size);
+                long modified = cursorLong(cursor, DocumentsContract.Document.COLUMN_LAST_MODIFIED, -1L);
+                if (modified >= 0L) row.put("lastModified", modified);
                 entries.put(row);
             }
         } catch (Exception e) {
@@ -1834,18 +2197,20 @@ public final class CwsStorageHost {
     }
 
     private String readSafUri() {
+        List<SafMount> mounts = readSafMounts();
+        if (!mounts.isEmpty()) return mounts.get(0).uri;
         Context ctx = plugin.getContext();
         if (ctx == null) return "";
-        String stored = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_SAF, "");
-        if (stored == null) stored = "";
-        if (stored.isEmpty()) {
+        try {
             for (UriPermission perm : ctx.getContentResolver().getPersistedUriPermissions()) {
                 if (perm.isReadPermission() && perm.getUri() != null) {
                     return perm.getUri().toString();
                 }
             }
+        } catch (Exception ignored) {
+            /* no persisted grants */
         }
-        return stored;
+        return "";
     }
 
     private JSObject writeSdcard(String path, byte[] bytes) {
@@ -1889,8 +2254,8 @@ public final class CwsStorageHost {
         return r;
     }
 
-    private JSObject writeSaf(String path, byte[] bytes, String mime) {
-        String stored = readSafUri();
+    private JSObject writeSaf(String path, byte[] bytes, String mime, String stored) {
+        if (stored == null) stored = "";
         if (stored.isEmpty()) return fail("storage:write", "No SAF tree mounted.");
         if (path == null || path.isEmpty() || "/".equals(path)) return fail("storage:write", "refused");
         Context ctx = plugin.getContext();
@@ -2001,17 +2366,845 @@ public final class CwsStorageHost {
                 null, null, null)) {
             if (cursor == null) return null;
             while (cursor.moveToNext()) {
-                String display = cursor.getString(1);
-                String childMime = cursor.getString(2);
-                boolean isDir = DocumentsContract.Document.MIME_TYPE_DIR.equals(childMime);
-                if (!name.equals(display)) continue;
+                String display = cursorText(cursor, DocumentsContract.Document.COLUMN_DISPLAY_NAME);
+                String childMime = cursorText(cursor, DocumentsContract.Document.COLUMN_MIME_TYPE);
+                boolean isDir = safMimeIsDirectory(childMime);
+                if (!safNameMatches(name, display)) continue;
                 if (wantFile ? isDir : !isDir) continue;
-                return cursor.getString(0);
+                return cursorText(cursor, DocumentsContract.Document.COLUMN_DOCUMENT_ID);
             }
         } catch (Exception e) {
             return null;
         }
         return null;
+    }
+
+    // ========================================================================
+    // Native file operations for Explorer: mkdir, rename, copy/move, zip, multi-share
+    // ========================================================================
+
+    private static final class StorageLoc {
+        final String root; // "sdcard" | "saf"
+        final String tree; // SAF tree uri, or ""
+        final String path; // normalized relative path, no leading slash
+
+        StorageLoc(String root, String tree, String path) {
+            this.root = root != null ? root : "sdcard";
+            this.tree = tree != null ? tree : "";
+            this.path = path != null ? path : "";
+        }
+
+        String name() {
+            if (path.isEmpty()) return root;
+            int cut = path.lastIndexOf('/');
+            return cut >= 0 ? path.substring(cut + 1) : path;
+        }
+    }
+
+    private static String normalizeRelPath(String raw) {
+        if (raw == null) return "";
+        StringBuilder out = new StringBuilder();
+        for (String seg : raw.replace('\\', '/').split("/")) {
+            if (seg == null || seg.isEmpty() || ".".equals(seg) || "..".equals(seg)) continue;
+            if (out.length() > 0) out.append('/');
+            out.append(seg);
+        }
+        return out.toString();
+    }
+
+    private static String joinRelPath(String parent, String name) {
+        String p = normalizeRelPath(parent);
+        String n = name != null ? name.trim() : "";
+        if (p.isEmpty()) return n;
+        if (n.isEmpty()) return p;
+        return p + "/" + n;
+    }
+
+    private StorageLoc locationFrom(JSObject obj) {
+        if (obj == null) return null;
+        String root = obj.getString("root", "sdcard");
+        if (root == null || root.trim().isEmpty()) root = "sdcard";
+        root = root.trim();
+        if (!"saf".equals(root)) root = "sdcard";
+        String path = obj.getString("path", "");
+        if (path == null) path = "";
+        String tree = "saf".equals(root) ? resolveSafTree(obj) : "";
+        return new StorageLoc(root, tree, normalizeRelPath(path));
+    }
+
+    private File sdcardBaseFile(StorageLoc loc) {
+        File base = Environment.getExternalStorageDirectory();
+        if (base == null) return null;
+        return resolveUnder(base, loc.path);
+    }
+
+    private static boolean insideBase(File base, File file) {
+        if (base == null || file == null) return false;
+        try {
+            String rootPath = base.getCanonicalPath();
+            String targetPath = file.getCanonicalPath();
+            return targetPath.equals(rootPath) || targetPath.startsWith(rootPath + File.separator);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static final class SafNode {
+        final String docId;
+        final String mime;
+        final boolean dir;
+
+        SafNode(String docId, String mime, boolean dir) {
+            this.docId = docId;
+            this.mime = mime != null ? mime : "";
+            this.dir = dir;
+        }
+    }
+
+    private SafNode safNode(ContentResolver cr, String treeUri, String path) {
+        if (cr == null || treeUri == null || treeUri.isEmpty()) return null;
+        try {
+            Uri tree = Uri.parse(treeUri);
+            String treeDocId = DocumentsContract.getTreeDocumentId(tree);
+            String norm = normalizeRelPath(path);
+            if (norm.isEmpty()) {
+                return new SafNode(treeDocId, DocumentsContract.Document.MIME_TYPE_DIR, true);
+            }
+            String docId = treeDocId;
+            String mime = DocumentsContract.Document.MIME_TYPE_DIR;
+            boolean dir = true;
+            String[] segs = norm.split("/");
+            for (int i = 0; i < segs.length; i++) {
+                String seg = segs[i];
+                if (seg == null || seg.isEmpty()) continue;
+                boolean last = true;
+                for (int j = i + 1; j < segs.length; j++) {
+                    if (segs[j] != null && !segs[j].isEmpty()) {
+                        last = false;
+                        break;
+                    }
+                }
+                Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, docId);
+                String nextId = null;
+                String nextMime = "";
+                boolean nextDir = false;
+                try (Cursor c = cr.query(
+                        children,
+                        new String[]{
+                                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                                DocumentsContract.Document.COLUMN_MIME_TYPE
+                        },
+                        null, null, null)) {
+                    if (c == null) return null;
+                    while (c.moveToNext()) {
+                        String display = cursorText(c, DocumentsContract.Document.COLUMN_DISPLAY_NAME);
+                        if (!safNameMatches(seg, display)) continue;
+                        String childMime = cursorText(c, DocumentsContract.Document.COLUMN_MIME_TYPE);
+                        boolean childDir = safMimeIsDirectory(childMime);
+                        if (!last && !childDir) continue;
+                        nextId = cursorText(c, DocumentsContract.Document.COLUMN_DOCUMENT_ID);
+                        nextMime = childMime != null ? childMime : "";
+                        nextDir = childDir;
+                        break;
+                    }
+                }
+                if (nextId == null || nextId.isEmpty()) return null;
+                docId = nextId;
+                mime = nextMime;
+                dir = nextDir;
+            }
+            return new SafNode(docId, mime, dir);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private String locationKind(StorageLoc loc, ContentResolver cr) {
+        if (loc == null) return "";
+        if ("saf".equals(loc.root)) {
+            SafNode node = safNode(cr, loc.tree, loc.path);
+            if (node == null) return "";
+            return node.dir ? "directory" : "file";
+        }
+        File base = Environment.getExternalStorageDirectory();
+        File file = base != null ? resolveUnder(base, loc.path) : null;
+        if (file == null || !file.exists()) return "";
+        return file.isDirectory() ? "directory" : "file";
+    }
+
+    private String locationMime(StorageLoc loc, ContentResolver cr) {
+        if (loc == null) return "application/octet-stream";
+        if ("saf".equals(loc.root)) {
+            SafNode node = safNode(cr, loc.tree, loc.path);
+            if (node != null && !node.mime.isEmpty()
+                    && !safMimeIsDirectory(node.mime)) {
+                return node.mime;
+            }
+        }
+        String mime = guessMime(loc.name());
+        return mime != null && !mime.isEmpty() ? mime : "application/octet-stream";
+    }
+
+    private String ensureLocationDir(StorageLoc loc, ContentResolver cr) {
+        if (loc == null) return "bad path";
+        if ("saf".equals(loc.root)) {
+            if (loc.tree.isEmpty()) return "No SAF tree mounted.";
+            if (loc.path.isEmpty()) return null;
+            Context ctx = plugin.getContext();
+            if (ctx == null) return "no context";
+            try {
+                Uri tree = Uri.parse(loc.tree);
+                return ensureSafDirDocumentId(ctx.getContentResolver(), tree, loc.path) != null
+                        ? null
+                        : "mkdir";
+            } catch (Exception e) {
+                return String.valueOf(e.getMessage());
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !isAllFilesGranted()) {
+            return "all-files-required";
+        }
+        File base = Environment.getExternalStorageDirectory();
+        if (base == null) return "no external storage";
+        File dir = resolveUnder(base, loc.path);
+        if (dir == null || !insideBase(base, dir)) return "bad path";
+        if (dir.isDirectory()) return null;
+        if (dir.exists()) return "exists-file";
+        return dir.mkdirs() ? null : "mkdir";
+    }
+
+    private InputStream openLocationInput(StorageLoc loc, ContentResolver cr) {
+        if (loc == null) return null;
+        if ("saf".equals(loc.root)) {
+            SafNode node = safNode(cr, loc.tree, loc.path);
+            if (node == null || node.dir) return null;
+            try {
+                Uri tree = Uri.parse(loc.tree);
+                Uri doc = DocumentsContract.buildDocumentUriUsingTree(tree, node.docId);
+                return cr.openInputStream(doc);
+            } catch (Exception e) {
+                Log.w(TAG, "openLocationInput saf failed", e);
+                return null;
+            }
+        }
+        File base = Environment.getExternalStorageDirectory();
+        File file = base != null ? resolveUnder(base, loc.path) : null;
+        if (file == null || !file.isFile()) return null;
+        try {
+            return new FileInputStream(file);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private OutputStream openLocationOutput(StorageLoc loc, String mime) throws Exception {
+        if ("saf".equals(loc.root)) {
+            if (loc.tree.isEmpty()) throw new Exception("No SAF tree mounted.");
+            if (loc.path.isEmpty()) throw new Exception("bad path");
+            Context ctx = plugin.getContext();
+            if (ctx == null) throw new Exception("no context");
+            Uri tree = Uri.parse(loc.tree);
+            ContentResolver cr = ctx.getContentResolver();
+            String docId = ensureSafFileDocumentId(cr, tree, loc.path,
+                    mime != null && !mime.isEmpty() ? mime : "application/octet-stream");
+            if (docId == null) throw new Exception("create failed");
+            Uri doc = DocumentsContract.buildDocumentUriUsingTree(tree, docId);
+            OutputStream out = cr.openOutputStream(doc, "wt");
+            if (out == null) out = cr.openOutputStream(doc, "w");
+            if (out == null) throw new Exception("no stream");
+            return out;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !isAllFilesGranted()) {
+            throw new Exception("all-files-required");
+        }
+        File base = Environment.getExternalStorageDirectory();
+        if (base == null) throw new Exception("no external storage");
+        File file = resolveUnder(base, loc.path);
+        if (file == null || !insideBase(base, file)) throw new Exception("bad path");
+        File parent = file.getParentFile();
+        if (parent != null && !parent.exists() && !parent.mkdirs()) throw new Exception("mkdir");
+        return new FileOutputStream(file, false);
+    }
+
+    private static void copyStream(InputStream in, OutputStream out) throws Exception {
+        byte[] buf = new byte[32 * 1024];
+        int n;
+        while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+    }
+
+    private List<StorageLoc> listLocationChildren(StorageLoc loc, ContentResolver cr) {
+        List<StorageLoc> out = new ArrayList<>();
+        if (loc == null) return out;
+        if ("saf".equals(loc.root)) {
+            SafNode node = safNode(cr, loc.tree, loc.path);
+            if (node == null || !node.dir) return out;
+            try {
+                Uri tree = Uri.parse(loc.tree);
+                Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, node.docId);
+                try (Cursor c = cr.query(children, new String[] {
+                        DocumentsContract.Document.COLUMN_DISPLAY_NAME
+                }, null, null, null)) {
+                    if (c == null) return out;
+                    while (c.moveToNext()) {
+                        String display = cursorText(c, DocumentsContract.Document.COLUMN_DISPLAY_NAME);
+                        if (display.isEmpty()) display = cursorText(c, DocumentsContract.Document.COLUMN_DOCUMENT_ID);
+                        String name = safLeafName(display);
+                        if (name.isEmpty()) continue;
+                        out.add(new StorageLoc("saf", loc.tree, joinRelPath(loc.path, name)));
+                    }
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "listLocationChildren saf failed", e);
+            }
+            return out;
+        }
+        File base = Environment.getExternalStorageDirectory();
+        File dir = base != null ? resolveUnder(base, loc.path) : null;
+        File[] kids = dir != null && dir.isDirectory() ? dir.listFiles() : null;
+        if (kids != null) {
+            for (File kid : kids) {
+                if (kid == null) continue;
+                String name = kid.getName();
+                if (name == null || name.isEmpty()) continue;
+                out.add(new StorageLoc("sdcard", "", joinRelPath(loc.path, name)));
+            }
+        }
+        return out;
+    }
+
+    private String copyFileLocation(StorageLoc src, StorageLoc dst, ContentResolver cr) {
+        Context ctx = plugin.getContext();
+        if (ctx == null) return "no context";
+        String mime = locationMime(src, cr);
+        InputStream in = openLocationInput(src, cr);
+        if (in == null) return "unreadable";
+        OutputStream out = null;
+        try {
+            out = openLocationOutput(dst, mime);
+            copyStream(in, out);
+            out.flush();
+            return null;
+        } catch (Exception e) {
+            String msg = e.getMessage();
+            return msg != null && !msg.isEmpty() ? msg : "write failed";
+        } finally {
+            try { in.close(); } catch (Exception ignored) { /* ignore */ }
+            if (out != null) try { out.close(); } catch (Exception ignored) { /* ignore */ }
+        }
+    }
+
+    private String copyLocationRecursive(StorageLoc src, StorageLoc dst, ContentResolver cr, int depth) {
+        if (depth > 64) return "too deep";
+        String kind = locationKind(src, cr);
+        if (kind.isEmpty()) return "not found";
+        if ("file".equals(kind)) return copyFileLocation(src, dst, cr);
+        String dirErr = ensureLocationDir(dst, cr);
+        if (dirErr != null) return dirErr;
+        for (StorageLoc child : listLocationChildren(src, cr)) {
+            StorageLoc target = new StorageLoc(dst.root, dst.tree, joinRelPath(dst.path, child.name()));
+            String err = copyLocationRecursive(child, target, cr, depth + 1);
+            if (err != null) return err;
+        }
+        return null;
+    }
+
+    private boolean deleteLocationRecursive(StorageLoc loc, ContentResolver cr) {
+        if (loc == null) return false;
+        String kind = locationKind(loc, cr);
+        if (kind.isEmpty()) return false;
+        if ("saf".equals(loc.root)) {
+            if (loc.path.isEmpty()) return false;
+            try {
+                Uri tree = Uri.parse(loc.tree);
+                if (loc.path.equals(DocumentsContract.getTreeDocumentId(tree))) return false;
+                if ("directory".equals(kind)) {
+                    for (StorageLoc child : listLocationChildren(loc, cr)) {
+                        if (!deleteLocationRecursive(child, cr)) return false;
+                    }
+                }
+                SafNode node = safNode(cr, loc.tree, loc.path);
+                if (node == null) return false;
+                Uri doc = DocumentsContract.buildDocumentUriUsingTree(tree, node.docId);
+                return DocumentsContract.deleteDocument(cr, doc);
+            } catch (Exception e) {
+                return false;
+            }
+        }
+        File base = Environment.getExternalStorageDirectory();
+        File file = base != null ? resolveUnder(base, loc.path) : null;
+        if (file == null || !insideBase(base, file)) return false;
+        try {
+            if (file.getCanonicalPath().equals(base.getCanonicalPath())) return false;
+        } catch (Exception e) {
+            return false;
+        }
+        return deleteRecursive(file);
+    }
+
+    private static String parentRelPath(String path) {
+        String p = normalizeRelPath(path);
+        int cut = p.lastIndexOf('/');
+        return cut > 0 ? p.substring(0, cut) : "";
+    }
+
+    private static String baseRelPath(String path) {
+        String p = normalizeRelPath(path);
+        int cut = p.lastIndexOf('/');
+        return cut >= 0 ? p.substring(cut + 1) : p;
+    }
+
+    /** Create a directory (parents included) under /sdcard/ or a SAF mount. */
+    JSObject mkdir(JSObject payload) {
+        String channel = "storage:mkdir";
+        StorageLoc loc = locationFrom(payload);
+        if (loc == null || loc.path.isEmpty()) return fail(channel, "refused");
+        if ("saf".equals(loc.root)) {
+            if (loc.tree.isEmpty()) return fail(channel, "No SAF tree mounted.");
+            Context ctx = plugin.getContext();
+            if (ctx == null) return fail(channel, "no context");
+            try {
+                Uri tree = Uri.parse(loc.tree);
+                String docId = ensureSafDirDocumentId(ctx.getContentResolver(), tree, loc.path);
+                if (docId == null) return fail(channel, "mkdir failed");
+                JSObject r = base(true, channel);
+                JSObject echo = new JSObject();
+                echo.put("created", true);
+                echo.put("name", loc.name());
+                echo.put("path", loc.path);
+                r.put("echo", echo);
+                return r;
+            } catch (Exception e) {
+                return fail(channel, String.valueOf(e.getMessage()));
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !isAllFilesGranted()) {
+            return fail(channel, "all-files-required");
+        }
+        File base = Environment.getExternalStorageDirectory();
+        if (base == null) return fail(channel, "no external storage");
+        File dir = resolveUnder(base, loc.path);
+        if (dir == null || !insideBase(base, dir)) return fail(channel, "bad path");
+        boolean existed = dir.isDirectory();
+        if (!existed && !dir.mkdirs()) return fail(channel, "mkdir failed");
+        JSObject r = base(true, channel);
+        JSObject echo = new JSObject();
+        echo.put("created", !existed);
+        echo.put("name", loc.name());
+        echo.put("path", loc.path);
+        r.put("echo", echo);
+        return r;
+    }
+
+    /** Rename a file or folder in place; newName must be a single path segment. */
+    JSObject rename(JSObject payload) {
+        String channel = "storage:rename";
+        StorageLoc loc = locationFrom(payload);
+        String newName = payload != null ? payload.getString("newName", "") : "";
+        if (newName == null) newName = "";
+        newName = newName.trim();
+        if (loc == null || loc.path.isEmpty()) return fail(channel, "refused");
+        if (newName.isEmpty() || ".".equals(newName) || "..".equals(newName)
+                || newName.contains("/") || newName.contains("\\")) {
+            return fail(channel, "bad name");
+        }
+        if (loc.path.equals(newName)) {
+            JSObject r = base(true, channel);
+            JSObject echo = new JSObject();
+            echo.put("renamed", true);
+            echo.put("name", newName);
+            r.put("echo", echo);
+            return r;
+        }
+        if ("saf".equals(loc.root)) {
+            if (loc.tree.isEmpty()) return fail(channel, "No SAF tree mounted.");
+            Context ctx = plugin.getContext();
+            if (ctx == null) return fail(channel, "no context");
+            try {
+                Uri tree = Uri.parse(loc.tree);
+                ContentResolver cr = ctx.getContentResolver();
+                SafNode node = safNode(cr, loc.tree, loc.path);
+                if (node == null) return fail(channel, "not found");
+                String treeDocId = DocumentsContract.getTreeDocumentId(tree);
+                if (node.docId.equals(treeDocId)) return fail(channel, "refused");
+                Uri doc = DocumentsContract.buildDocumentUriUsingTree(tree, node.docId);
+                Uri renamed = DocumentsContract.renameDocument(cr, doc, newName);
+                if (renamed == null) return fail(channel, "rename failed");
+                JSObject r = base(true, channel);
+                JSObject echo = new JSObject();
+                echo.put("renamed", true);
+                echo.put("name", newName);
+                echo.put("uri", renamed.toString());
+                r.put("echo", echo);
+                return r;
+            } catch (Exception e) {
+                return fail(channel, String.valueOf(e.getMessage()));
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !isAllFilesGranted()) {
+            return fail(channel, "all-files-required");
+        }
+        File base = Environment.getExternalStorageDirectory();
+        if (base == null) return fail(channel, "no external storage");
+        File src = resolveUnder(base, loc.path);
+        if (src == null || !src.exists() || !insideBase(base, src)) return fail(channel, "not found");
+        File dst = new File(src.getParentFile(), newName);
+        if (!insideBase(base, dst)) return fail(channel, "bad path");
+        if (dst.exists()) return fail(channel, "exists");
+        if (!src.renameTo(dst)) return fail(channel, "rename failed");
+        JSObject r = base(true, channel);
+        JSObject echo = new JSObject();
+        echo.put("renamed", true);
+        echo.put("name", newName);
+        echo.put("path", loc.path + " -> " + newName);
+        r.put("echo", echo);
+        return r;
+    }
+
+    private StorageLoc locFromFlat(JSObject payload, String prefix) {
+        if (payload == null) return null;
+        String root = payload.getString(prefix + "Root", "sdcard");
+        if (root == null || root.trim().isEmpty()) root = "sdcard";
+        root = root.trim();
+        if (!"saf".equals(root)) root = "sdcard";
+        String path = payload.getString(prefix + "Path", "");
+        if (path == null) path = "";
+        JSObject meta = new JSObject();
+        meta.put("root", root);
+        meta.put("path", path);
+        meta.put("mountId", payload.getString(prefix + "MountId", ""));
+        meta.put("tree", payload.getString(prefix + "Tree", ""));
+        return locationFrom(meta);
+    }
+
+    JSObject copy(JSObject payload) {
+        return copyOrMove("storage:copy", payload, false);
+    }
+
+    JSObject move(JSObject payload) {
+        return copyOrMove("storage:move", payload, true);
+    }
+
+    private JSObject copyOrMove(String channel, JSObject payload, boolean move) {
+        Context ctx = plugin.getContext();
+        if (ctx == null) return fail(channel, "no context");
+        StorageLoc from = locFromFlat(payload, "from");
+        StorageLoc to = locFromFlat(payload, "to");
+        if (from == null || to == null || from.path.isEmpty() || to.path.isEmpty()) {
+            return fail(channel, "bad path");
+        }
+        if (from.root.equals(to.root) && from.tree.equals(to.tree) && from.path.equals(to.path)) {
+            return fail(channel, "same path");
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !isAllFilesGranted()
+                && ("sdcard".equals(from.root) || "sdcard".equals(to.root))) {
+            return fail(channel, "all-files-required");
+        }
+        // Refuse copying/moving a directory into itself.
+        if (from.root.equals(to.root) && from.tree.equals(to.tree)) {
+            String fk = locationKind(from, ctx.getContentResolver());
+            if ("directory".equals(fk) && to.path.startsWith(from.path + "/")) {
+                return fail(channel, "invalid destination");
+            }
+        }
+        String srcKind = locationKind(from, ctx.getContentResolver());
+        if (srcKind.isEmpty()) return fail(channel, "not found");
+        // Same-parent rename fast path (move only — copy must duplicate bytes).
+        if (move && from.root.equals(to.root) && from.tree.equals(to.tree)
+                && parentRelPath(from.path).equals(parentRelPath(to.path))) {
+            String newName = baseRelPath(to.path);
+            JSObject renamePayload = new JSObject();
+            renamePayload.put("root", from.root);
+            renamePayload.put("path", from.path);
+            renamePayload.put("newName", newName);
+            if (!from.tree.isEmpty()) renamePayload.put("tree", from.tree);
+            JSObject renamed = rename(renamePayload);
+            boolean ok = false;
+            try {
+                ok = renamed.getBoolean("ok", false);
+            } catch (Exception ignored) {
+                /* fall through */
+            }
+            if (ok) {
+                JSObject r = base(true, channel);
+                JSObject echo = new JSObject();
+                echo.put(move ? "moved" : "copied", true);
+                echo.put("path", to.path);
+                r.put("echo", echo);
+                return r;
+            }
+            if (!move) {
+                // overwrite copy path continues below; move rename failure continues via copy+delete
+            }
+        }
+        String err = copyLocationRecursive(from, to, ctx.getContentResolver(), 0);
+        if (err != null) {
+            if ("exists".equals(err)) return fail(channel, "exists");
+            return fail(channel, err);
+        }
+        if (move) {
+            if (!deleteLocationRecursive(from, ctx.getContentResolver())) {
+                return fail(channel, "delete failed");
+            }
+        }
+        JSObject r = base(true, channel);
+        JSObject echo = new JSObject();
+        echo.put(move ? "moved" : "copied", true);
+        echo.put("path", to.path);
+        r.put("echo", echo);
+        return r;
+    }
+
+    private static String uniqueZipName(String name, java.util.Set<String> used) {
+        String candidate = name;
+        String stem;
+        String ext;
+        if (name.endsWith("/")) {
+            stem = name.substring(0, name.length() - 1);
+            ext = "/";
+        } else {
+            int dot = name.lastIndexOf('.');
+            stem = dot > 0 ? name.substring(0, dot) : name;
+            ext = dot > 0 ? name.substring(dot) : "";
+        }
+        int n = 2;
+        while (used.contains(candidate)) {
+            candidate = stem + "-" + n + ext;
+            n++;
+        }
+        used.add(candidate);
+        return candidate;
+    }
+
+    private int addLocationToZip(
+            ZipOutputStream zos,
+            StorageLoc loc,
+            String entryName,
+            ContentResolver cr,
+            java.util.Set<String> used,
+            int depth
+    ) throws Exception {
+        if (depth > 64) return 0;
+        String kind = locationKind(loc, cr);
+        if (kind.isEmpty()) return 0;
+        String name = entryName.replace('\\', '/');
+        while (name.startsWith("/")) name = name.substring(1);
+        if (name.isEmpty()) return 0;
+        int count = 0;
+        if ("directory".equals(kind)) {
+            String dirEntry = name.endsWith("/") ? name : name + "/";
+            dirEntry = uniqueZipName(dirEntry, used);
+            zos.putNextEntry(new ZipEntry(dirEntry));
+            zos.closeEntry();
+            for (StorageLoc child : listLocationChildren(loc, cr)) {
+                count += addLocationToZip(zos, child, dirEntry + child.name(), cr, used, depth + 1);
+            }
+            return count;
+        }
+        String fileEntry = uniqueZipName(name, used);
+        ZipEntry entry = new ZipEntry(fileEntry);
+        zos.putNextEntry(entry);
+        InputStream in = openLocationInput(loc, cr);
+        if (in == null) {
+            zos.closeEntry();
+            return 0;
+        }
+        try {
+            byte[] buf = new byte[32 * 1024];
+            int n;
+            while ((n = in.read(buf)) > 0) zos.write(buf, 0, n);
+        } finally {
+            try { in.close(); } catch (Exception ignored) { /* ignore */ }
+        }
+        zos.closeEntry();
+        return 1;
+    }
+
+    /** Zip selected /sdcard/ /saf/ paths into destPath (same mount or another). */
+    JSObject zip(JSObject payload) {
+        String channel = "storage:zip";
+        Context ctx = plugin.getContext();
+        if (ctx == null) return fail(channel, "no context");
+        StorageLoc dest = locFromFlat(payload, "dest");
+        if (dest == null || dest.path.isEmpty()) return fail(channel, "bad destination");
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !isAllFilesGranted()
+                && "sdcard".equals(dest.root)) {
+            return fail(channel, "all-files-required");
+        }
+        if ("saf".equals(dest.root) && dest.tree.isEmpty()) {
+            return fail(channel, "No SAF tree mounted.");
+        }
+        JSONArray items = null;
+        try {
+            items = payload.getJSONArray("items");
+        } catch (Exception ignored) {
+            items = null;
+        }
+        if (items == null || items.length() == 0) return fail(channel, "no items");
+        ContentResolver cr = ctx.getContentResolver();
+        List<StorageLoc> sources = new ArrayList<>();
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject row = items.optJSONObject(i);
+            if (row == null) continue;
+            JSObject obj = new JSObject();
+            try {
+                if (row.has("root")) obj.put("root", row.optString("root", "sdcard"));
+                if (row.has("path")) obj.put("path", row.optString("path", ""));
+                if (row.has("mountId")) obj.put("mountId", row.optString("mountId", ""));
+                if (row.has("tree")) obj.put("tree", row.optString("tree", ""));
+            } catch (Exception ignored) { /* skip */ }
+            StorageLoc loc = locationFrom(obj);
+            if (loc == null || loc.path.isEmpty()) continue;
+            if (buildSdcardCheckNeeded(loc) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                    && !isAllFilesGranted()) {
+                return fail(channel, "all-files-required");
+            }
+            if (locationKind(loc, cr).isEmpty()) return fail(channel, "not found: " + loc.path);
+            sources.add(loc);
+        }
+        if (sources.isEmpty()) return fail(channel, "no items");
+        OutputStream out = null;
+        ZipOutputStream zos = null;
+        try {
+            out = openLocationOutput(dest, "application/zip");
+            zos = new ZipOutputStream(out);
+            java.util.Set<String> used = new java.util.HashSet<>();
+            int entries = 0;
+            for (StorageLoc src : sources) {
+                String entryName = src.name();
+                entries += addLocationToZip(zos, src, entryName, cr, used, 0);
+            }
+            zos.finish();
+            zos.flush();
+            JSObject r = base(true, channel);
+            JSObject echo = new JSObject();
+            echo.put("written", true);
+            echo.put("ok", true);
+            echo.put("path", dest.path);
+            echo.put("name", dest.name());
+            echo.put("entries", entries);
+            r.put("echo", echo);
+            return r;
+        } catch (Exception e) {
+            Log.w(TAG, "zip failed", e);
+            String msg = e.getMessage();
+            return fail(channel, msg != null && !msg.isEmpty() ? msg : "zip failed");
+        } finally {
+            if (zos != null) try { zos.close(); } catch (Exception ignored) { /* ignore */ }
+            else if (out != null) try { out.close(); } catch (Exception ignored) { /* ignore */ }
+        }
+    }
+
+    private boolean buildSdcardCheckNeeded(StorageLoc loc) {
+        return loc != null && "sdcard".equals(loc.root);
+    }
+
+    private String locationUriForShare(StorageLoc loc, ContentResolver cr, Context ctx) {
+        if (loc == null || ctx == null) return "";
+        if ("saf".equals(loc.root)) {
+            SafNode node = safNode(cr, loc.tree, loc.path);
+            if (node == null) return "";
+            try {
+                Uri tree = Uri.parse(loc.tree);
+                Uri doc = DocumentsContract.buildDocumentUriUsingTree(tree, node.docId);
+                return doc.toString();
+            } catch (Exception e) {
+                return "";
+            }
+        }
+        File base = Environment.getExternalStorageDirectory();
+        File file = base != null ? resolveUnder(base, loc.path) : null;
+        if (file == null || !file.isFile()) return "";
+        Uri share = shareableFileUri(ctx, file);
+        return share != null ? share.toString() : "";
+    }
+
+    private void collectShareUris(StorageLoc loc, ContentResolver cr, Context ctx, List<String> uris, int depth) {
+        if (loc == null || uris.size() >= 80 || depth > 2) return;
+        String kind = locationKind(loc, cr);
+        if (kind.isEmpty()) return;
+        if ("directory".equals(kind)) {
+            for (StorageLoc child : listLocationChildren(loc, cr)) {
+                if (uris.size() >= 80) return;
+                collectShareUris(child, cr, ctx, uris, depth + 1);
+            }
+            return;
+        }
+        String uri = locationUriForShare(loc, cr, ctx);
+        if (!uri.isEmpty()) uris.add(uri);
+    }
+
+    /** ACTION_SEND_MULTIPLE for selected files across /sdcard/ and SAF mounts. */
+    JSObject shareMany(JSObject payload) {
+        String channel = "storage:share-many";
+        Context ctx = plugin.getContext();
+        if (ctx == null) return fail(channel, "no context");
+        String title = payload != null ? payload.getString("title", "Share") : "Share";
+        if (title == null || title.trim().isEmpty()) title = "Share";
+        String packageName = payload != null ? payload.getString("packageName", "") : "";
+        if (packageName == null) packageName = "";
+        JSONArray items = null;
+        try {
+            items = payload.getJSONArray("items");
+        } catch (Exception ignored) {
+            items = null;
+        }
+        if (items == null || items.length() == 0) return fail(channel, "no items");
+        ContentResolver cr = ctx.getContentResolver();
+        List<String> uris = new ArrayList<>();
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject row = items.optJSONObject(i);
+            if (row == null) continue;
+            JSObject obj = new JSObject();
+            try {
+                if (row.has("root")) obj.put("root", row.optString("root", "sdcard"));
+                if (row.has("path")) obj.put("path", row.optString("path", ""));
+                if (row.has("mountId")) obj.put("mountId", row.optString("mountId", ""));
+                if (row.has("tree")) obj.put("tree", row.optString("tree", ""));
+            } catch (Exception ignored) { /* skip */ }
+            StorageLoc loc = locationFrom(obj);
+            collectShareUris(loc, cr, ctx, uris, 0);
+        }
+        if (uris.isEmpty()) return fail(channel, "empty selection");
+        boolean chooser = packageName.trim().isEmpty();
+        JSObject sent = LauncherCoordinator.sendManyToPackage(
+                ctx, uris, title, packageName.trim(), chooser);
+        try {
+            if (sent != null && sent.getBoolean("ok", false)) return sent;
+        } catch (Exception ignored) {
+            /* fall through */
+        }
+        return fail(channel, "share failed");
+    }
+
+    /** SAF directory create (parents included). */
+    private static String ensureSafDirDocumentId(ContentResolver cr, Uri tree, String path) {
+        String docId = DocumentsContract.getTreeDocumentId(tree);
+        java.util.ArrayList<String> segs = new java.util.ArrayList<>();
+        if (path != null) {
+            for (String seg : path.split("/")) {
+                if (seg != null && !seg.isEmpty() && !".".equals(seg) && !"..".equals(seg)) {
+                    segs.add(seg);
+                }
+            }
+        }
+        if (segs.isEmpty()) return docId;
+        for (String seg : segs) {
+            String next = findSafChildId(cr, tree, docId, seg, false);
+            if (next == null) {
+                try {
+                    Uri parent = DocumentsContract.buildDocumentUriUsingTree(tree, docId);
+                    Uri created = DocumentsContract.createDocument(
+                            cr, parent, DocumentsContract.Document.MIME_TYPE_DIR, seg);
+                    if (created == null) return null;
+                    next = DocumentsContract.getDocumentId(created);
+                } catch (Exception e) {
+                    return null;
+                }
+            }
+            docId = next;
+        }
+        return docId;
     }
 
     private static File resolveUnder(File root, String path) {

@@ -328,6 +328,7 @@ public class MainActivity extends BridgeActivity {
                         JSObject open = new JSObject();
                         open.put("url", folder);
                         open.put("text", folder);
+                        open.put("mime", "vnd.android.document/directory");
                         return open;
                     }
                 }
@@ -340,6 +341,7 @@ public class MainActivity extends BridgeActivity {
                     String folder = virtualFolderFromBrowseUri(data);
                     open.put("url", folder);
                     open.put("text", folder);
+                    open.put("mime", "vnd.android.document/directory");
                     return open;
                 }
             } catch (Exception ignored) {

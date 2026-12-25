@@ -237,6 +237,18 @@ public class CwsLauncherBridgePlugin extends Plugin {
         startActivityForResult(call, intent, "onStorageOpenDocument");
     }
 
+    void startStoragePickSaf(PluginCall call, Intent intent) {
+        startActivityForResult(call, intent, "onStoragePickSaf");
+    }
+
+    /** Capacitor 8 Activity Result callback for {@code storage:pick-saf}. */
+    @ActivityCallback
+    private void onStoragePickSaf(PluginCall call, ActivityResult result) {
+        if (storageHost == null) storageHost = new CwsStorageHost(this);
+        int code = result != null ? result.getResultCode() : android.app.Activity.RESULT_CANCELED;
+        storageHost.finishPickSaf(call, code, result != null ? result.getData() : null);
+    }
+
     /** Capacitor 8 Activity Result callback for {@code storage:create-document}. */
     @ActivityCallback
     private void onStorageCreateDocument(PluginCall call, ActivityResult result) {
@@ -353,17 +365,15 @@ public class CwsLauncherBridgePlugin extends Plugin {
         /* WHY: storage:read/list/write on the Capacitor thread ANR + Binder stall — viewer never left Loading. */
         if ("storage:read".equals(channel) || "storage:list".equals(channel)
                 || "storage:write".equals(channel) || "storage:write-uri".equals(channel)
-                || "storage:read-uri".equals(channel)) {
+                || "storage:read-uri".equals(channel)
+                || "storage:mkdir".equals(channel) || "storage:rename".equals(channel)
+                || "storage:copy".equals(channel) || "storage:move".equals(channel)
+                || "storage:zip".equals(channel) || "storage:share-many".equals(channel)) {
             if (storageHost == null) storageHost = new CwsStorageHost(this);
             final String ch = channel;
             final JSObject pl = payload != null ? payload : new JSObject();
             new Thread(() -> {
-                JSObject result;
-                if ("storage:read".equals(ch)) result = storageHost.read(pl);
-                else if ("storage:write".equals(ch)) result = storageHost.write(pl);
-                else if ("storage:write-uri".equals(ch)) result = storageHost.writeUri(pl);
-                else if ("storage:read-uri".equals(ch)) result = storageHost.readUri(pl);
-                else result = storageHost.list(pl);
+                JSObject result = dispatch(ch, pl);
                 call.resolve(result);
             }, "cwsp-storage-io").start();
             return;
@@ -596,6 +606,14 @@ public class CwsLauncherBridgePlugin extends Plugin {
             case "storage:share":
             case "storage:delete":
             case "storage:realpath":
+            case "storage:saf-mounts":
+            case "storage:remove-saf-mount":
+            case "storage:mkdir":
+            case "storage:rename":
+            case "storage:copy":
+            case "storage:move":
+            case "storage:zip":
+            case "storage:share-many":
             case "files:storage:status":
             case "files:storage:show-paths": {
                 if (storageHost == null) storageHost = new CwsStorageHost(this);
@@ -609,6 +627,14 @@ public class CwsLauncherBridgePlugin extends Plugin {
                 if ("storage:share".equals(channel)) return storageHost.share(payload);
                 if ("storage:delete".equals(channel)) return storageHost.delete(payload);
                 if ("storage:realpath".equals(channel)) return storageHost.realPath(payload);
+                if ("storage:saf-mounts".equals(channel)) return storageHost.safMounts();
+                if ("storage:remove-saf-mount".equals(channel)) return storageHost.removeSafMount(payload);
+                if ("storage:mkdir".equals(channel)) return storageHost.mkdir(payload);
+                if ("storage:rename".equals(channel)) return storageHost.rename(payload);
+                if ("storage:copy".equals(channel)) return storageHost.copy(payload);
+                if ("storage:move".equals(channel)) return storageHost.move(payload);
+                if ("storage:zip".equals(channel)) return storageHost.zip(payload);
+                if ("storage:share-many".equals(channel)) return storageHost.shareMany(payload);
                 return storageHost.showPaths();
             }
             case "storage:all-files-status":
