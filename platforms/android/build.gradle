@@ -93,6 +93,9 @@ dependencies {
     implementation "androidx.core:core:$androidxCoreVersion"
     implementation project(':capacitor-android')
     implementation project(':capacitor-cordova-android-plugins')
+    if (findProject(':capgo-capacitor-widget-kit') != null) {
+        implementation project(':capgo-capacitor-widget-kit')
+    }
 }
 
 apply from: 'capacitor.build.gradle'

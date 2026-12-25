@@ -24,3 +24,14 @@ if (capAndroid == null) {
 include ':capacitor-android'
 project(':capacitor-android').projectDir = capAndroid
 println "[cwsp] capacitor-android → ${capAndroid}"
+
+def widgetKitCandidates = [
+    new File(cwspRoot, 'node_modules/@capgo/capacitor-widget-kit/android'),
+    new File(workspaceRoot, 'node_modules/@capgo/capacitor-widget-kit/android')
+]
+def widgetKitAndroid = widgetKitCandidates.find { it.exists() }
+if (widgetKitAndroid != null) {
+    include ':capgo-capacitor-widget-kit'
+    project(':capgo-capacitor-widget-kit').projectDir = widgetKitAndroid
+    println "[cwsp] capacitor-widget-kit → ${widgetKitAndroid}"
+}

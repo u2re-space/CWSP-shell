@@ -30,6 +30,8 @@ import com.getcapacitor.Bridge;
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.JSObject;
 
+import app.capgo.widgetkit.CapgoWidgetKitPlugin;
+
 import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -51,6 +53,7 @@ public class MainActivity extends BridgeActivity {
         SplashScreen.installSplashScreen(this);
         registerPlugin(CwsLauncherBridgePlugin.class);
         registerPlugin(CwspKeyboardPlugin.class);
+        registerPlugin(CapgoWidgetKitPlugin.class);
         try {
             EdgeToEdge.enable(
                     this,
