@@ -115,6 +115,7 @@ final class AppUpdateHelper {
             else if ("space.u2re.explorer".equals(pkg)) sku = "explorer";
             else if ("space.u2re.document".equals(pkg)) sku = "document";
             else if ("space.u2re.process".equals(pkg)) sku = "process";
+            else if ("space.u2re.calendar".equals(pkg)) sku = "calendar";
             else sku = hostSku();
         }
         // INVARIANT: only the launcher APK may update a sibling package. Sibling APKs stay on self.
@@ -146,6 +147,13 @@ final class AppUpdateHelper {
                         "space.u2re.process",
                         "/releases/android/latest-process.json",
                         "cwsp-process.apk",
+                        false);
+            case "calendar":
+                return new UpdateChannel(
+                        "calendar",
+                        "space.u2re.calendar",
+                        "/releases/android/latest-calendar.json",
+                        "cwsp-calendar.apk",
                         false);
             default:
                 return new UpdateChannel(

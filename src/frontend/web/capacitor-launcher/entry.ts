@@ -35,7 +35,7 @@ import { setLauncherBridgeForAppMenu } from "fl-ui/navigation/app-menu/AppMenu";
 import { setLauncherBridgeForSpeedDial } from "fl-ui/speed-dial/action-registry";
 import { setAndroidWidgetBridge } from "fl-ui/speed-dial/widgets";
 
-const enabledViews = ["home", "settings"] as const;
+const enabledViews = ["home", "settings", "calendar"] as const;
 
 /* PERF: wallpaper bytes overlap shell boot — first Capacitor frame must not wait for CSS. */
 void import("@fest-lib/image")

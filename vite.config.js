@@ -227,7 +227,7 @@ const createHostSpaConfig = async ({ mode, outDir, platformRoot, cacheDir, enabl
 };
 
 /** CWSP Launcher Capacitor WebView bundle (system HOME SKU). */
-const LAUNCHER_ENABLED_VIEWS = ["home", "settings"];
+const LAUNCHER_ENABLED_VIEWS = ["home", "settings", "calendar"];
 
 const createCapacitorLauncherConfig = async (mode) => {
     const platformRoot = resolve(__dirname, "./src/frontend/web/capacitor-launcher");
@@ -324,6 +324,7 @@ const createCapacitorLauncherConfig = async (mode) => {
             __RS_VIEW_WORKCENTER__: "false",
             __RS_VIEW_HISTORY__: "false",
             __RS_VIEW_PRINT__: "false",
+            __RS_VIEW_CALENDAR__: "true",
             "import.meta.env.VITE_ENABLED_VIEWS": JSON.stringify(LAUNCHER_ENABLED_VIEWS.join(",")),
         },
         plugins: basePlugins,

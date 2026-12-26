@@ -36,6 +36,7 @@
         <package android:name="space.u2re.explorer" />
         <package android:name="space.u2re.document" />
         <package android:name="space.u2re.process" />
+        <package android:name="space.u2re.calendar" />
         <package android:name="space.u2re.cwsp" />
     </queries>
 

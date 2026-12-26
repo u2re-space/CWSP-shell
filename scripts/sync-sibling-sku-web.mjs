@@ -6,7 +6,7 @@
  * Reason for changes: Copy explorer/document Vite webDir into platforms/android assets.
  *
  * Usage:
- *   node scripts/sync-sibling-sku-web.mjs explorer|document|process
+ *   node scripts/sync-sibling-sku-web.mjs explorer|document|process|calendar
  */
 
 import fs from "node:fs";
@@ -26,6 +26,10 @@ const SKUS = {
     },
     process: {
         appRoot: path.resolve(SHELL_ROOT, "../CWSP-process"),
+        config: "src/frontend/web/capacitor/capacitor.config.json"
+    },
+    calendar: {
+        appRoot: path.resolve(SHELL_ROOT, "../CWSP-calendar"),
         config: "src/frontend/web/capacitor/capacitor.config.json"
     }
 };
@@ -47,7 +51,7 @@ function copyTree(src, dest) {
 function main() {
     const sku = process.argv[2];
     const spec = SKUS[sku];
-    if (!spec) throw new Error("usage: node sync-sibling-sku-web.mjs explorer|document|process");
+    if (!spec) throw new Error("usage: node sync-sibling-sku-web.mjs explorer|document|process|calendar");
     const appRoot = fs.realpathSync(spec.appRoot);
     const webDir = path.join(appRoot, "build/capacitor/web");
     const assets = path.join(appRoot, "platforms/android/src/main/assets");

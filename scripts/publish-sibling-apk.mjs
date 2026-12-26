@@ -46,6 +46,13 @@ const SKUS = {
         packageId: "space.u2re.process",
         apkName: "cwsp-process.apk",
         manifestName: "latest-process.json"
+    },
+    calendar: {
+        sku: "calendar",
+        appRoot: path.join(APPS_ROOT, "CWSP-calendar"),
+        packageId: "space.u2re.calendar",
+        apkName: "cwsp-calendar.apk",
+        manifestName: "latest-calendar.json"
     }
 };
 
@@ -63,7 +70,7 @@ function printHelp() {
     console.log(`publish-sibling-apk
 
 Usage:
-  node scripts/publish-sibling-apk.mjs <explorer|document|process> [options]
+  node scripts/publish-sibling-apk.mjs <explorer|document|process|calendar> [options]
 
 Options:
   --apk <path>     APK to publish (default: newest build/capacitor/apk/*.apk)
@@ -227,7 +234,7 @@ function main() {
     const spec = SKUS[args.sku];
     if (!spec) {
         printHelp();
-        throw new Error("sku must be explorer | document | process");
+        throw new Error("sku must be explorer | document | process | calendar");
     }
 
     const apkPath = resolveApk(spec, args.apk);

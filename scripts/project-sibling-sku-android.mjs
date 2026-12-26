@@ -6,7 +6,7 @@
  * Reason for changes: Hoisted workspace npm — @capacitor/android lives at repo-root node_modules.
  *
  * Usage:
- *   node scripts/project-sibling-sku-android.mjs explorer|document|process
+ *   node scripts/project-sibling-sku-android.mjs explorer|document|process|calendar
  *
  * INVARIANT: shared Java stays package space.u2re.cwsp; only applicationId changes.
  */
@@ -39,6 +39,13 @@ const SKUS = {
         appName: "CWSP Process",
         apkStem: "cwsp-process",
         sku: "process"
+    },
+    calendar: {
+        appRoot: path.resolve(SHELL_ROOT, "../CWSP-calendar"),
+        applicationId: "space.u2re.calendar",
+        appName: "CWSP Calendar",
+        apkStem: "cwsp-calendar",
+        sku: "calendar"
     }
 };
 
@@ -101,7 +108,7 @@ function writeIfMissing(file, body) {
 
 function projectSku(skuName) {
     const spec = SKUS[skuName];
-    if (!spec) throw new Error(`unknown sku ${skuName} (explorer|document|process)`);
+    if (!spec) throw new Error(`unknown sku ${skuName} (explorer|document|process|calendar)`);
     const appRoot = fs.realpathSync(spec.appRoot);
     const android = path.join(appRoot, "platforms/android");
     if (!fs.existsSync(LAUNCHER_ANDROID)) {
@@ -377,7 +384,7 @@ tasks.configureEach { task ->
 const sku = process.argv[2];
 try {
     if (!sku || sku.startsWith("-")) {
-        console.error("usage: node project-sibling-sku-android.mjs explorer|document|process");
+        console.error("usage: node project-sibling-sku-android.mjs explorer|document|process|calendar");
         process.exit(1);
     }
     projectSku(sku);
