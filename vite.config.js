@@ -25,7 +25,7 @@ const baseConfig = await importConfig(
     __dirname
 );
 
-const ALL_VIEW_IDS = ["viewer", "editor", "workcenter", "explorer", "settings", "history", "home", "print", "airpad", "network"];
+const ALL_VIEW_IDS = ["viewer", "editor", "workcenter", "explorer", "settings", "history", "home", "print", "airpad", "network", "calendar"];
 const DEFAULT_VIEWS_BY_MODE = {
     // VDS md.u2re.space / /markdown/ — markdown workspace (viewer + workcenter tools).
     markdown: ["viewer", "explorer", "workcenter", "editor", "settings", "history", "home", "print"],
