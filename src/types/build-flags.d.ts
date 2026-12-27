@@ -8,4 +8,5 @@ declare const __RS_VIEW_SETTINGS__: boolean;
 declare const __RS_VIEW_HISTORY__: boolean;
 declare const __RS_VIEW_HOME__: boolean;
 declare const __RS_VIEW_PRINT__: boolean;
+declare const __RS_VIEW_CALENDAR__: boolean;
 declare const __RS_DEFAULT_VIEW__: string;
