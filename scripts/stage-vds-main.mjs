@@ -61,21 +61,25 @@ function snapshotHashed(stageDest) {
     return { files, genFile };
 }
 
+const sameDir = fs.existsSync(dest) && fs.realpathSync(dest) === fs.realpathSync(src);
 const hashedSnap = snapshotHashed(dest);
 
 // WHY: keep README + any non-build notes; wipe previous promo/shell assets.
+// INVARIANT: runtime/fastify/apps/main may be a symlink to src — never wipe src through it.
 const keep = new Set(["README.md"]);
-if (fs.existsSync(dest)) {
-    for (const name of fs.readdirSync(dest)) {
-        if (keep.has(name)) continue;
-        fs.rmSync(path.join(dest, name), { recursive: true, force: true });
+if (!sameDir) {
+    if (fs.existsSync(dest)) {
+        for (const name of fs.readdirSync(dest)) {
+            if (keep.has(name)) continue;
+            fs.rmSync(path.join(dest, name), { recursive: true, force: true });
+        }
+    } else {
+        fs.mkdirSync(dest, { recursive: true });
     }
-} else {
-    fs.mkdirSync(dest, { recursive: true });
-}
 
-for (const name of fs.readdirSync(src)) {
-    fs.cpSync(path.join(src, name), path.join(dest, name), { recursive: true });
+    for (const name of fs.readdirSync(src)) {
+        fs.cpSync(path.join(src, name), path.join(dest, name), { recursive: true });
+    }
 }
 
 {

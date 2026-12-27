@@ -7,7 +7,7 @@
     },
     "scripts": {
         "build": "npm run build:pwa",
-        "build:pwa": "rm -rf ./dist && node ./scripts/run-vite.mjs build && node ./scripts/normalize-worker-names.mjs",
+        "build:pwa": "rm -rf ./dist && node ./scripts/run-vite.mjs build && node ./scripts/normalize-worker-names.mjs && npm run build:vds-main",
         "postbuild:pwa": "node ./scripts/copy-pwa-to-endpoint.mjs",
         "build:cw-markdown": "rm -rf ./build/cw-markdown && node ./scripts/run-vite.mjs build --config vite.config.js --mode markdown && node ./scripts/normalize-worker-names.mjs --dir build/cw-markdown && node ./scripts/stage-cw-markdown.mjs",
         "build:vds-main": "rm -rf ./build/vds-main && node ./scripts/run-vite.mjs build --config vite.config.js --mode vds-main && node ./scripts/normalize-worker-names.mjs --dir build/vds-main && node ./scripts/stage-vds-main.mjs",
