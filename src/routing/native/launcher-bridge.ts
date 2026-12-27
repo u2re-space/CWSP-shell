@@ -427,6 +427,35 @@ export async function launcherConsumePendingPin(): Promise<LauncherPendingPin | 
     return pin;
 }
 
+export type LauncherShortcutEntry = {
+    packageName: string;
+    shortcutId: string;
+    label: string;
+    enabled?: boolean;
+};
+
+/** App shortcuts (dynamic / manifest / pinned) for a package — Launch app properties. */
+export async function launcherListShortcuts(packageName: string): Promise<LauncherShortcutEntry[]> {
+    const pkg = String(packageName || "").trim();
+    if (!pkg) return [];
+    const r = await invokeCwsPlatformIPC({
+        channel: "launcher:shortcuts",
+        payload: { packageName: pkg }
+    });
+    if (!r.ok) return [];
+    const echo = r.echo as { shortcuts?: LauncherShortcutEntry[] } | undefined;
+    const list = echo?.shortcuts ?? (r as { shortcuts?: LauncherShortcutEntry[] }).shortcuts;
+    if (!Array.isArray(list)) return [];
+    return list
+        .map((row) => ({
+            packageName: String(row?.packageName || pkg).trim() || pkg,
+            shortcutId: String(row?.shortcutId || "").trim(),
+            label: String(row?.label || row?.shortcutId || "").trim(),
+            enabled: row?.enabled !== false
+        }))
+        .filter((row) => row.shortcutId);
+}
+
 /** Shortcuts the OS already pinned to this launcher (Files will not re-send them). */
 export async function launcherListPinnedShortcuts(): Promise<LauncherPendingPin[]> {
     const r = await invokeCwsPlatformIPC({ channel: "launcher:list-pinned" });
@@ -468,6 +497,9 @@ export type AndroidWidgetBox = {
     y: number;
     w: number;
     h: number;
+    dpr?: number;
+    visible?: boolean;
+    interactive?: boolean;
 };
 
 export async function widgetList(query?: string): Promise<AndroidWidgetProvider[]> {
@@ -511,6 +543,28 @@ export async function widgetAttach(box: AndroidWidgetBox): Promise<boolean> {
         payload: box
     });
     return r.ok === true;
+}
+
+export async function widgetSnapshot(
+    widgetId: number,
+    w: number,
+    h: number,
+    dpr?: number
+): Promise<string> {
+    const id = Number(widgetId) || 0;
+    if (!id) return "";
+    const r = await invokeCwsPlatformIPC({
+        channel: "widget:snapshot",
+        payload: {
+            widgetId: id,
+            w: Math.max(16, Number(w) || 128),
+            h: Math.max(16, Number(h) || 128),
+            dpr: Number(dpr) || 1
+        }
+    });
+    if (!r.ok) return "";
+    const echo = (r.echo || r) as { dataUrl?: string; snapshot?: string };
+    return String(echo.dataUrl || echo.snapshot || "").trim();
 }
 
 export async function widgetLayout(box: AndroidWidgetBox): Promise<boolean> {

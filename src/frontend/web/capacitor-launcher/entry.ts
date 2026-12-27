@@ -18,6 +18,7 @@ import {
     launcherIsDefault,
     launcherLaunch,
     launcherList,
+    launcherListShortcuts,
     launcherOpenUri,
     widgetAttach,
     widgetBind,
@@ -26,6 +27,7 @@ import {
     widgetHideAll,
     widgetLayout,
     widgetList,
+    widgetSnapshot,
     launcherRequestDefault,
     launcherStartShortcut,
     launcherShortcutIcon
@@ -85,13 +87,15 @@ setLauncherBridgeForSpeedDial({
     launcherIconPacks,
     launcherIconPackIcons,
     launcherList,
+    launcherListShortcuts,
     widgetList,
     widgetBind,
     widgetAttach,
     widgetLayout,
     widgetDetach,
     widgetDelete,
-    widgetHideAll
+    widgetHideAll,
+    widgetSnapshot
 });
 
 setAndroidWidgetBridge({
@@ -101,7 +105,8 @@ setAndroidWidgetBridge({
     widgetLayout,
     widgetDetach,
     widgetDelete,
-    widgetHideAll
+    widgetHideAll,
+    widgetSnapshot
 });
 
 function showBootFailure(error: unknown): void {

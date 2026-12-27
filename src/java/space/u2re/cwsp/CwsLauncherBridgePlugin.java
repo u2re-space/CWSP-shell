@@ -548,6 +548,10 @@ public class CwsLauncherBridgePlugin extends Plugin {
                 return LauncherCoordinator.ackPendingShare(getContext(), payload);
             case "launcher:list-pinned":
                 return LauncherCoordinator.listPinnedShortcuts(getContext());
+            case "launcher:shortcuts": {
+                String packageName = payload != null ? payload.getString("packageName", "") : "";
+                return LauncherCoordinator.listShortcuts(getContext(), packageName);
+            }
             /* WHY: Paste shortcut uses clipboard-device → clipboard:read-local. Slim launcher
              * bridge previously returned unhandled; Cap Clipboard.getText() is empty for many
              * Chrome "Copy link" clips (URI/Intent, not plain CharSequence). */
@@ -574,6 +578,10 @@ public class CwsLauncherBridgePlugin extends Plugin {
                 if (widgetHost == null) widgetHost = new CwsWidgetHost(this);
                 String provider = payload != null ? payload.getString("provider", "") : "";
                 return widgetHost.preview(provider);
+            }
+            case "widget:snapshot": {
+                if (widgetHost == null) widgetHost = new CwsWidgetHost(this);
+                return widgetHost.snapshot(payload);
             }
             case "widget:attach": {
                 if (widgetHost == null) widgetHost = new CwsWidgetHost(this);

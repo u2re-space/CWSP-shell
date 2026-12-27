@@ -395,6 +395,83 @@ public final class LauncherCoordinator {
         }
     }
 
+    /** Shortcuts exposed by one app (dynamic / manifest / pinned) for Launch app properties. */
+    public static JSObject listShortcuts(Context ctx, String packageName) {
+        if (ctx == null) return fail("launcher:shortcuts", "context-null");
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N_MR1) {
+            return fail("launcher:shortcuts", "api-too-low");
+        }
+        String pkg = packageName != null ? packageName.trim() : "";
+        if (pkg.isEmpty()) return fail("launcher:shortcuts", "missing-package");
+        JSObject r = base(true, "launcher:shortcuts");
+        JSArray arr = new JSArray();
+        try {
+            LauncherApps launcherApps =
+                    (LauncherApps) ctx.getSystemService(Context.LAUNCHER_APPS_SERVICE);
+            if (launcherApps == null) {
+                return fail("launcher:shortcuts", "launcher-apps-unavailable");
+            }
+            android.content.pm.LauncherApps.ShortcutQuery query =
+                    new android.content.pm.LauncherApps.ShortcutQuery();
+            query.setPackage(pkg);
+            query.setQueryFlags(shortcutMatchFlags());
+            java.util.List<android.content.pm.ShortcutInfo> list =
+                    launcherApps.getShortcuts(query, Process.myUserHandle());
+            if (list != null) {
+                List<JSObject> rows = new ArrayList<>();
+                java.util.Set<String> seen = new java.util.HashSet<>();
+                for (android.content.pm.ShortcutInfo info : list) {
+                    if (info == null) continue;
+                    String id = info.getId() != null ? info.getId().trim() : "";
+                    if (id.isEmpty() || !seen.add(id)) continue;
+                    String label = "";
+                    try {
+                        CharSequence shortLabel = info.getShortLabel();
+                        CharSequence longLabel = info.getLongLabel();
+                        if (shortLabel != null && shortLabel.length() > 0) {
+                            label = shortLabel.toString().trim();
+                        } else if (longLabel != null && longLabel.length() > 0) {
+                            label = longLabel.toString().trim();
+                        }
+                    } catch (Exception ignored) {
+                        /* OEM */
+                    }
+                    if (label.isEmpty()) label = id;
+                    JSObject entry = new JSObject();
+                    entry.put("packageName", pkg);
+                    entry.put("shortcutId", id);
+                    entry.put("label", label);
+                    boolean enabled = true;
+                    try {
+                        enabled = info.isEnabled();
+                    } catch (Exception ignored) {
+                        /* OEM */
+                    }
+                    entry.put("enabled", enabled);
+                    rows.add(entry);
+                }
+                Collections.sort(rows, new Comparator<JSObject>() {
+                    @Override
+                    public int compare(JSObject a, JSObject b) {
+                        return a.getString("label", "")
+                                .compareToIgnoreCase(b.getString("label", ""));
+                    }
+                });
+                for (JSObject row : rows) arr.put(row);
+            }
+            JSObject echo = new JSObject();
+            echo.put("shortcuts", arr);
+            r.put("echo", echo);
+            r.put("shortcuts", arr);
+            return r;
+        } catch (Exception e) {
+            Log.w(TAG, "listShortcuts failed pkg=" + pkg, e);
+            return fail(
+                    "launcher:shortcuts",
+                    e.getMessage() != null ? e.getMessage() : "list-failed");
+        }
+    }
+
     /** Shortcuts already pinned to this launcher — restore tiles Files will never re-send. */
     public static JSObject listPinnedShortcuts(Context ctx) {
         if (ctx == null) return fail("launcher:list-pinned", "context-null");
