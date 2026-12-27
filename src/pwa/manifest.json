@@ -236,6 +236,11 @@
         },
         {
             "platform": "webapp",
+            "id": "https://u2eo.ru/apps/calendar/",
+            "url": "https://u2eo.ru/apps/calendar/pwa/manifest.json"
+        },
+        {
+            "platform": "webapp",
             "id": "https://u2eo.ru/apps/document/",
             "url": "https://u2eo.ru/apps/document/pwa/manifest.json"
         },
