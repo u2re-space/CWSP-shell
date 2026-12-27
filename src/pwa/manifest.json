@@ -1,7 +1,8 @@
 {
     "name": "CWSP-shell",
     "short_name": "Shell",
-    "description": "CWSP-shell environment (u2re.space)",
+    "id": "../",
+    "description": "CWSP-shell environment (u2eo.ru/apps/)",
     "start_url": "../",
     "scope": "../",
     "display": "fullscreen",
@@ -226,5 +227,57 @@
     "edge_side_delegate": {
         "url": "../",
         "edge_side": "left"
-    }
+    },
+    "related_applications": [
+        {
+            "platform": "webapp",
+            "id": "https://u2eo.ru/apps/",
+            "url": "https://u2eo.ru/apps/pwa/manifest.json"
+        },
+        {
+            "platform": "webapp",
+            "id": "https://u2eo.ru/apps/document/",
+            "url": "https://u2eo.ru/apps/document/pwa/manifest.json"
+        },
+        {
+            "platform": "webapp",
+            "id": "https://u2eo.ru/apps/explorer/",
+            "url": "https://u2eo.ru/apps/explorer/pwa/manifest.json"
+        },
+        {
+            "platform": "webapp",
+            "id": "https://u2eo.ru/apps/process/",
+            "url": "https://u2eo.ru/apps/process/pwa/manifest.json"
+        },
+        {
+            "platform": "webapp",
+            "id": "https://u2eo.ru/apps/transfer/",
+            "url": "https://u2eo.ru/apps/transfer/pwa/manifest.json"
+        },
+        {
+            "platform": "play",
+            "id": "space.u2re.cw"
+        },
+        {
+            "platform": "play",
+            "id": "space.u2re.cwsp"
+        },
+        {
+            "platform": "play",
+            "id": "space.u2re.document"
+        },
+        {
+            "platform": "play",
+            "id": "space.u2re.explorer"
+        },
+        {
+            "platform": "play",
+            "id": "space.u2re.process"
+        },
+        {
+            "platform": "play",
+            "id": "space.u2re.calendar"
+        }
+    ],
+    "prefer_related_applications": false
 }
