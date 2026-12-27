@@ -878,11 +878,13 @@ public final class CwsStorageHost {
     /** Map {@code content://…/primary:Download/a.md} or {@code file:///storage/emulated/0/…} → {@code /sdcard/…}. */
     static String uriToSdcardVirtualFile(Uri uri) {
         if (uri == null) return "";
+        String mapped = "";
         if ("file".equalsIgnoreCase(uri.getScheme())) {
-            return fileOsPathToSdcardFile(uri.getPath());
+            mapped = fileOsPathToSdcardFile(uri.getPath());
+            return withSdcardDirectorySlash(mapped);
         }
         String embedded = fileOsPathToSdcardFile(unwrapEmbeddedFileOsPath(uri));
-        if (!embedded.isEmpty()) return embedded;
+        if (!embedded.isEmpty()) return withSdcardDirectorySlash(embedded);
         String docId = "";
         try {
             docId = DocumentsContract.getDocumentId(uri);
@@ -902,8 +904,27 @@ public final class CwsStorageHost {
             }
         }
         String fromDoc = documentIdToSdcardFile(docId);
-        if (!fromDoc.isEmpty()) return fromDoc;
-        return fileOsPathToSdcardFile(uri.getPath());
+        if (!fromDoc.isEmpty()) return withSdcardDirectorySlash(fromDoc);
+        mapped = fileOsPathToSdcardFile(uri.getPath());
+        return withSdcardDirectorySlash(mapped);
+    }
+
+    /**
+     * WHY: managers "Open with" a folder as file:///sdcard/Folder (no trailing slash).
+     * Explorer/Viewer use the trailing slash to distinguish a directory from a file.
+     */
+    static String withSdcardDirectorySlash(String mapped) {
+        if (mapped == null || mapped.isEmpty() || mapped.endsWith("/")) return mapped != null ? mapped : "";
+        if (!mapped.startsWith("/sdcard/")) return mapped;
+        try {
+            File base = Environment.getExternalStorageDirectory();
+            if (base == null) return mapped;
+            File target = new File(base, mapped.substring("/sdcard/".length()));
+            if (target.isDirectory()) return mapped + "/";
+        } catch (Exception ignored) {
+            /* fall through: treat as file */
+        }
+        return mapped;
     }
 
     private static String documentIdToSdcardFile(String docId) {
@@ -1717,6 +1738,12 @@ public final class CwsStorageHost {
         echo.put("root", "sdcard");
         File base = Environment.getExternalStorageDirectory();
         File file = base != null ? resolveUnder(base, path) : null;
+        if (file != null && file.isDirectory()) {
+            echo.put("error", "is-directory");
+            r.put("ok", false);
+            r.put("echo", echo);
+            return r;
+        }
         /* WHY: canRead() is often false without all-files even when the path is the Open-with file. */
         if (file != null && file.isFile()) {
             if (file.length() > MAX_READ_BYTES) {

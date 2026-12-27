@@ -55,19 +55,36 @@ final class CwsDocumentLoad {
             if (path.isEmpty()) path = first(echo, "virtualPath", "path");
         }
 
+        if (pending && uri.isEmpty() && path.isEmpty()) return fail("no-pending", "", "");
+
+        String lastError = "";
         if (!uri.isEmpty() && (uri.startsWith("content:") || uri.startsWith("file:"))) {
             JSObject got = storage.readUri(payloadOf("uri", uri));
             if (hasBody(echoOf(got))) return ok(echoOf(got));
+            String err = errorOf(got);
+            if (!err.isEmpty()) lastError = err;
             String mapped = CwsStorageHost.uriToSdcardVirtualFile(Uri.parse(uri));
             if (mapped != null && !mapped.isEmpty()) path = mapped;
+        }
+
+        if (path != null && path.endsWith("/")) {
+            return fail("is-directory", uri, path);
         }
 
         if (!path.isEmpty()) {
             JSObject got = readVirtual(storage, path);
             if (hasBody(echoOf(got))) return ok(echoOf(got));
+            String err = errorOf(got);
+            if (!err.isEmpty()) lastError = err;
         }
 
-        return fail("unreadable", uri, path);
+        return fail(lastError.isEmpty() ? "unreadable" : lastError, uri, path);
+    }
+
+    private static String errorOf(JSObject result) {
+        JSObject echo = echoOf(result);
+        if (echo == null) return "";
+        return str(echo, "error");
     }
 
     private static JSObject readVirtual(CwsStorageHost storage, String raw) {

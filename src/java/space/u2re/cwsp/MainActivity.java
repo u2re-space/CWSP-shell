@@ -376,11 +376,63 @@ public class MainActivity extends BridgeActivity {
                 if (name != null && !name.isEmpty()) share.put("name", name);
             }
         }
-        String mime = guessMimeType(share.getString("name", title), intent.getType());
-        if (mime != null && !mime.trim().isEmpty()) share.put("mime", mime.trim());
+        boolean directoryShare = isDirectoryMime(intent.getType());
+        if (!directoryShare && uri != null) {
+            String raw = uri.toString();
+            String mapped = CwsStorageHost.uriToSdcardVirtualFile(uri);
+            if ((raw != null && raw.endsWith("/")) || (mapped != null && mapped.endsWith("/"))) {
+                directoryShare = true;
+            } else if (isLocalDirectoryUri(uri, mapped)) {
+                directoryShare = true;
+                if (mapped != null && !mapped.isEmpty() && !mapped.endsWith("/")) {
+                    share.put("virtualPath", mapped + "/");
+                    share.put("path", mapped + "/");
+                }
+            }
+        }
+        if (directoryShare) {
+            share.put("mime", "vnd.android.document/directory");
+            share.put("directory", true);
+        } else {
+            String mime = guessMimeType(share.getString("name", title), intent.getType());
+            if (mime != null && !mime.trim().isEmpty()) share.put("mime", mime.trim());
+        }
 
         if (!share.has("text") && !share.has("uri")) return null;
         return share;
+    }
+
+    private static boolean isDirectoryMime(String mime) {
+        if (mime == null) return false;
+        String m = mime.trim().toLowerCase(Locale.US);
+        return "vnd.android.document/directory".equals(m)
+                || "resource/folder".equals(m)
+                || "inode/directory".equals(m);
+    }
+
+    /** Some managers open a folder as file:///storage/emulated/0/Folder or tree URI without `/`. */
+    private static boolean isLocalDirectoryUri(Uri uri, String mapped) {
+        if (uri == null) return false;
+        try {
+            if ("file".equalsIgnoreCase(uri.getScheme())) {
+                String p = uri.getPath();
+                if (p != null && !p.isEmpty() && new java.io.File(p).isDirectory()) return true;
+            }
+        } catch (Exception ignored) {
+            /* fall through */
+        }
+        if (mapped != null && mapped.startsWith("/sdcard/")) {
+            try {
+                java.io.File base = android.os.Environment.getExternalStorageDirectory();
+                if (base != null) {
+                    java.io.File target = new java.io.File(base, mapped.substring("/sdcard/".length()));
+                    return target.isDirectory();
+                }
+            } catch (Exception ignored) {
+                /* fall through */
+            }
+        }
+        return false;
     }
 
     private void clearTransientIntent(Intent intent) {

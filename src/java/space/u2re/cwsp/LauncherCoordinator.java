@@ -2509,6 +2509,15 @@ public final class LauncherCoordinator {
     public static void stashPendingShare(Context ctx, JSObject share) {
         if (share == null) return;
         JSObject slim = new JSObject();
+        /* INVARIANT: a new share must never inherit the previous pending-share.bin bytes. */
+        if (ctx != null) {
+            try {
+                File stale = pendingShareFile(ctx);
+                if (stale != null && stale.exists()) stale.delete();
+            } catch (Exception ignored) {
+                /* ignore */
+            }
+        }
         /* WHY: PROCESS_TEXT without a stream is the document. Pin 4k clip dropped most of it. */
         boolean hasUri = share.has("uri") || share.has("url");
         putClipped(slim, share, "text", hasUri ? 4000 : 64 * 1024);
@@ -2518,6 +2527,21 @@ public final class LauncherCoordinator {
         slim.put("stashedAt", System.currentTimeMillis());
         boolean copied = false;
         String uriRaw = firstPinString(share, "uri", "url");
+        boolean directory = false;
+        try {
+            directory = share.getBool("directory");
+        } catch (Exception ignored) {
+            /* optional flag */
+        }
+        if (!directory) {
+            String mime = slim.has("mime") ? slim.getString("mime", "") : "";
+            String ml = mime != null ? mime.toLowerCase(java.util.Locale.US) : "";
+            directory = "vnd.android.document/directory".equals(ml)
+                    || "resource/folder".equals(ml)
+                    || "inode/directory".equals(ml)
+                    || (uriRaw != null && uriRaw.endsWith("/"));
+        }
+        if (directory) slim.put("directory", true);
         /* WHY: MediaStore/SAF content:// is often > pin BRIDGE_URI_MAX (512). Restash needs the full URI. */
         if (!uriRaw.isEmpty() && uriRaw.length() <= 8 * 1024) {
             slim.put("url", uriRaw);
@@ -2546,10 +2570,11 @@ public final class LauncherCoordinator {
                 }
                 String mapped = CwsStorageHost.uriToSdcardVirtualFile(uri);
                 if (mapped != null && !mapped.isEmpty()) {
+                    if (directory && !mapped.endsWith("/")) mapped = mapped + "/";
                     slim.put("virtualPath", mapped);
                     slim.put("path", mapped);
                 }
-                copied = copyShareUriToDisk(ctx, uri);
+                if (!directory) copied = copyShareUriToDisk(ctx, uri);
                 File disk = pendingShareFile(ctx);
                 /* WHY: Document SKU is a text editor — do not drop bytes because MIME is octet-stream. */
                 if (disk != null && disk.isFile() && disk.length() > 0 && disk.length() <= 256L * 1024) {
