@@ -307,28 +307,78 @@ public class MainActivity extends BridgeActivity {
                         data != null && data.getScheme() != null
                                 ? data.getScheme().toLowerCase(Locale.US)
                                 : "";
-                if (sch.startsWith("space.u2re.")) {
+                boolean cwspScheme = sch.startsWith("space.u2re.") || isCwspFriendlyScheme(sch);
+                if (cwspScheme) {
                     String path = data.getQueryParameter("path");
                     if (path == null || path.isEmpty()) path = data.getQueryParameter("src");
+                    if (path == null || path.isEmpty()) path = data.getQueryParameter("url");
+                    String filename = data.getQueryParameter("filename");
+                    if (filename == null || filename.isEmpty()) filename = data.getQueryParameter("name");
+                    boolean folderScheme = sch.contains("explorer") || "cwsp-exp".equals(sch);
                     if (path != null && !path.trim().isEmpty()) {
-                        String folder = path.trim();
-                        if ("/saf".equals(folder) || "/saf/".equals(folder)) {
-                            folder = "/sdcard/Download/";
+                        String rawPath = path.trim();
+                        boolean looksFolder =
+                                rawPath.endsWith("/")
+                                        || (!folderScheme
+                                                ? false
+                                                : (filename == null || filename.trim().isEmpty())
+                                                        && !rawPath.matches(".*\\.[a-z0-9]{1,8}$"));
+                        if (looksFolder) {
+                            String folder = rawPath;
+                            if ("/saf".equals(folder) || "/saf/".equals(folder)) {
+                                folder = "/sdcard/Download/";
+                            } else {
+                                String mapped = fileOsPathToSdcard(folder);
+                                if (mapped.isEmpty() && (folder.startsWith("content:") || folder.startsWith("file:"))) {
+                                    try {
+                                        mapped = toExplorerSdcardDir(Uri.parse(folder));
+                                    } catch (Exception ignored) {
+                                        mapped = "";
+                                    }
+                                }
+                                if (!mapped.isEmpty()) folder = mapped;
+                            }
+                            JSObject open = new JSObject();
+                            open.put("url", folder);
+                            open.put("text", folder);
+                            open.put("mime", "vnd.android.document/directory");
+                            return open;
+                        }
+                        String mapped = rawPath;
+                        if (mapped.startsWith("content:") || mapped.startsWith("file:")) {
+                            try {
+                                Uri parsedUri = Uri.parse(mapped);
+                                String virtualFile = CwsStorageHost.uriToSdcardVirtualFile(parsedUri);
+                                if (virtualFile != null && !virtualFile.isEmpty()) {
+                                    mapped = virtualFile;
+                                } else {
+                                    String dir = toExplorerSdcardDir(parsedUri);
+                                    if (dir != null && !dir.isEmpty()) mapped = dir;
+                                }
+                            } catch (Exception ignored) {
+                                /* keep raw */
+                            }
                         } else {
-                            String mapped = fileOsPathToSdcard(folder);
-                            if (mapped.isEmpty() && (folder.startsWith("content:") || folder.startsWith("file:"))) {
-                                try {
-                                    mapped = toExplorerSdcardDir(Uri.parse(folder));
-                                } catch (Exception ignored) {
-                                    mapped = "";
+                            String osPath = fileOsPathToSdcard(mapped);
+                            if (!osPath.isEmpty()) {
+                                mapped = osPath;
+                                if (mapped.endsWith("/") && !rawPath.endsWith("/")) {
+                                    mapped = mapped.substring(0, mapped.length() - 1);
                                 }
                             }
-                            if (!mapped.isEmpty()) folder = mapped;
                         }
                         JSObject open = new JSObject();
-                        open.put("url", folder);
-                        open.put("text", folder);
-                        open.put("mime", "vnd.android.document/directory");
+                        open.put("url", mapped);
+                        open.put("text", mapped);
+                        if (filename != null && !filename.trim().isEmpty()) {
+                            open.put("name", filename.trim());
+                            open.put("title", filename.trim());
+                        }
+                        String guessed = guessMimeType(
+                                filename != null && !filename.trim().isEmpty() ? filename : mapped,
+                                intent.getType());
+                        if (guessed != null && !guessed.trim().isEmpty()) guessed = guessed.trim();
+                        if (guessed != null && !guessed.isEmpty()) open.put("mime", guessed);
                         return open;
                     }
                 }
@@ -707,6 +757,17 @@ public class MainActivity extends BridgeActivity {
             /* ignore */
         }
         return null;
+    }
+
+    /** Friendly cross-platform app-link schemes registered beside space.u2re.*. */
+    private static boolean isCwspFriendlyScheme(String sch) {
+        if (sch == null || sch.isEmpty()) return false;
+        return "cwsp".equals(sch)
+                || "cwsp-doc".equals(sch)
+                || "cwsp-exp".equals(sch)
+                || "cwsp-proc".equals(sch)
+                || "cwsp-cal".equals(sch)
+                || "cwsp-trans".equals(sch);
     }
 
     static String guessMimeType(String label, String declared) {

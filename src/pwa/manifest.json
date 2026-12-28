@@ -228,6 +228,12 @@
         "url": "../",
         "edge_side": "left"
     },
+    "protocol_handlers": [
+        {
+            "protocol": "web+cwsp",
+            "url": "../?protocol=%s"
+        }
+    ],
     "related_applications": [
         {
             "platform": "webapp",
