@@ -43,6 +43,26 @@ import java.util.regex.Pattern;
 public class MainActivity extends BridgeActivity {
     private static final String TAG = "CwspLauncherMain";
     static final String EXTRA_CONSUME_PENDING_SHARE = "cwsp_consume_pending_share";
+    /** Hosts whose https links are CWSP App Links (shown in Android Settings → Supported links). */
+    private static final String[] CWSP_APP_LINK_HOSTS = new String[] {
+            "u2eo.ru",
+            "www.u2eo.ru",
+            "u2re.space",
+            "www.u2re.space",
+            "md.u2re.space",
+            "www.md.u2re.space",
+            "explorer.u2re.space",
+            "www.explorer.u2re.space",
+            "process.u2re.space",
+            "www.process.u2re.space",
+            "workcenter.u2re.space",
+            "ai.u2re.space",
+            "calendar.u2re.space",
+            "www.calendar.u2re.space",
+            "cwsp.u2re.space",
+            "www.cwsp.u2re.space",
+            "transfer.u2re.space"
+    };
     private static final String ACTION_INSTALL_SHORTCUT = "com.android.launcher.action.INSTALL_SHORTCUT";
     private boolean shareNotifyPending = false;
     private static final Pattern URL_IN_TEXT =
@@ -133,10 +153,15 @@ public class MainActivity extends BridgeActivity {
             notifyShareIntent(pendingShare);
         } else if (pendingShare != null) {
             /* WHY: attach Open-with while already resumed can miss cws:shareIntent.
-             * Process-mode stash belongs to ProcessIngressService — do not ack it from JS. */
-            String kind = ProcessIngressSnapshot.classifyKind(pendingShare);
-            if (!ProcessIngressSnapshot.isProcessMode(this, kind)) {
+             * Process-mode stash belongs to ProcessIngressService — do not ack it from JS.
+             * App Links are navigation, never process input. */
+            if (isAppLinkPayload(pendingShare)) {
                 notifyShareIntent(pendingShare);
+            } else {
+                String kind = ProcessIngressSnapshot.classifyKind(pendingShare);
+                if (!ProcessIngressSnapshot.isProcessMode(this, kind)) {
+                    notifyShareIntent(pendingShare);
+                }
             }
         }
     }
@@ -259,16 +284,17 @@ public class MainActivity extends BridgeActivity {
         JSObject pin = extractPinFromIntent(intent);
         JSObject share = extractShareFromIntent(intent);
         boolean shareHasLocalUri = shareHasLocalUri(share);
+        boolean appLink = share != null && isAppLinkPayload(share);
         /*
          * WHY: Process/Document/Explorer must ingest URL SEND/VIEW as share, not a
-         * launcher pin. Only the HOME SKU keeps the pin path.
+         * launcher pin. Only the HOME SKU keeps the pin path; App Links always route in-app.
          */
-        if (share != null && (shareHasLocalUri || pin == null || !BuildConfig.CWSP_LAUNCHER_SKU)) {
-            Log.i(TAG, "share-intent — pending file/text");
+        if (share != null && (appLink || shareHasLocalUri || pin == null || !BuildConfig.CWSP_LAUNCHER_SKU)) {
+            Log.i(TAG, "share-intent — pending file/text/app-link");
             LauncherCoordinator.stashPendingShare(this, share);
             notifyShareIntent(share);
         }
-        if (pin != null && BuildConfig.CWSP_LAUNCHER_SKU) {
+        if (!appLink && pin != null && BuildConfig.CWSP_LAUNCHER_SKU) {
             Log.i(TAG, "pin-shortcut intent — " + pin.toString());
             LauncherCoordinator.stashPendingPin(this, pin);
             notifyLauncherPinShortcut(pin);
@@ -284,6 +310,43 @@ public class MainActivity extends BridgeActivity {
         } catch (Exception e) {
             return false;
         }
+    }
+
+    static boolean isAppLinkPayload(JSObject share) {
+        if (share == null) return false;
+        try {
+            return share.has("appLink") && share.getBool("appLink");
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static boolean isCwspAppLinkUri(Uri data) {
+        if (data == null) return false;
+        String scheme = data.getScheme();
+        if (scheme == null) return false;
+        String sch = scheme.toLowerCase(Locale.US);
+        if (!"http".equals(sch) && !"https".equals(sch)) return false;
+        String host = data.getHost();
+        if (host == null || host.trim().isEmpty()) return false;
+        String h = host.toLowerCase(Locale.US);
+        for (String known : CWSP_APP_LINK_HOSTS) {
+            if (known.equals(h)) return true;
+        }
+        return false;
+    }
+
+    private static JSObject appLinkPayload(Uri data) {
+        JSObject open = new JSObject();
+        String url = data != null ? data.toString() : "";
+        open.put("appLink", true);
+        open.put("url", url);
+        open.put("uri", url);
+        return open;
+    }
+
+    private static boolean isCwspProtocolScheme(String sch) {
+        return sch != null && sch.startsWith("web+cwsp");
     }
 
     /**
@@ -307,14 +370,28 @@ public class MainActivity extends BridgeActivity {
                         data != null && data.getScheme() != null
                                 ? data.getScheme().toLowerCase(Locale.US)
                                 : "";
-                boolean cwspScheme = sch.startsWith("space.u2re.") || isCwspFriendlyScheme(sch);
+                if (isCwspAppLinkUri(data)) {
+                    return appLinkPayload(data);
+                }
+                boolean cwspScheme = sch.startsWith("space.u2re.") || isCwspFriendlyScheme(sch) || isCwspProtocolScheme(sch);
                 if (cwspScheme) {
                     String path = data.getQueryParameter("path");
                     if (path == null || path.isEmpty()) path = data.getQueryParameter("src");
                     if (path == null || path.isEmpty()) path = data.getQueryParameter("url");
                     String filename = data.getQueryParameter("filename");
                     if (filename == null || filename.isEmpty()) filename = data.getQueryParameter("name");
-                    boolean folderScheme = sch.contains("explorer") || "cwsp-exp".equals(sch);
+                    String content = data.getQueryParameter("content");
+                    String detachKey = data.getQueryParameter("detachKey");
+                    String viewParam = data.getQueryParameter("view");
+                    boolean richLink =
+                            (content != null && !content.trim().isEmpty())
+                                    || (detachKey != null && !detachKey.trim().isEmpty())
+                                    || (viewParam != null && !viewParam.trim().isEmpty())
+                                    || path == null || path.trim().isEmpty();
+                    if (richLink) {
+                        return appLinkPayload(data);
+                    }
+                    boolean folderScheme = sch.contains("explorer") || "cwsp-exp".equals(sch) || "web+cwspexp".equals(sch);
                     if (path != null && !path.trim().isEmpty()) {
                         String rawPath = path.trim();
                         boolean looksFolder =

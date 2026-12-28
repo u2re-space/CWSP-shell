@@ -93,12 +93,29 @@
                 <data android:scheme="http" />
                 <data android:scheme="https" />
             </intent-filter>
+            <!-- App Links: production shell URLs (Android Settings → Supported links). -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="u2eo.ru" android:path="/apps" />
+                <data android:scheme="https" android:host="u2eo.ru" android:path="/apps/" />
+                <data android:scheme="https" android:host="www.u2eo.ru" android:path="/apps" />
+                <data android:scheme="https" android:host="www.u2eo.ru" android:path="/apps/" />
+                <data android:scheme="https" android:host="u2eo.ru" android:pathPrefix="/apps/home" />
+                <data android:scheme="https" android:host="u2eo.ru" android:pathPrefix="/apps/settings" />
+                <data android:scheme="https" android:host="u2eo.ru" android:pathPrefix="/apps/history" />
+                <data android:scheme="https" android:host="www.u2eo.ru" android:pathPrefix="/apps/home" />
+                <data android:scheme="https" android:host="www.u2eo.ru" android:pathPrefix="/apps/settings" />
+                <data android:scheme="https" android:host="www.u2eo.ru" android:pathPrefix="/apps/history" />
+            </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="space.u2re.cw" />
                 <data android:scheme="cwsp" />
+                <data android:scheme="web+cwsp" />
             </intent-filter>
         </activity>
 

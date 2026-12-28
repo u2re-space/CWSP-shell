@@ -2524,6 +2524,13 @@ public final class LauncherCoordinator {
         putClipped(slim, share, "title", BRIDGE_LABEL_MAX);
         putClipped(slim, share, "name", 256);
         putClipped(slim, share, "mime", 128);
+        try {
+            if (share.has("appLink") && share.getBool("appLink")) {
+                slim.put("appLink", true);
+            }
+        } catch (Exception ignored) {
+            /* optional flag */
+        }
         slim.put("stashedAt", System.currentTimeMillis());
         boolean copied = false;
         String uriRaw = firstPinString(share, "uri", "url");
@@ -2765,6 +2772,13 @@ public final class LauncherCoordinator {
                 }
             }
             echo.put("hasFile", hasFile);
+            try {
+                if (share.has("appLink") && share.getBool("appLink")) {
+                    echo.put("appLink", true);
+                }
+            } catch (Exception ignored) {
+                /* optional flag */
+            }
             long stashedAt = readStashedAt(share);
             if (stashedAt > 0L) echo.put("stashedAt", stashedAt);
         }

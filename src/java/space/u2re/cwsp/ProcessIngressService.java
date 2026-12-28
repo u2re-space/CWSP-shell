@@ -59,6 +59,11 @@ public class ProcessIngressService extends Service {
                 return;
             }
             startedAt = LauncherCoordinator.readStashedAt(share);
+            if (MainActivity.isAppLinkPayload(share)) {
+                handoffToMain = true;
+                openMainApp();
+                return;
+            }
             String kind = ProcessIngressSnapshot.classifyKind(share);
             if (!ProcessIngressSnapshot.isProcessMode(this, kind)) {
                 handoffToMain = true;

@@ -27,6 +27,10 @@ final class CwsDocumentLoad {
         if (path.isEmpty()) path = str(payload, "virtualPath");
 
         if (pending || (uri.isEmpty() && path.isEmpty())) {
+            /* App Links are routes, not documents — leave the stash for JS routing. */
+            if (MainActivity.isAppLinkPayload(LauncherCoordinator.peekPendingShare(ctx))) {
+                return fail("app-link", "", "");
+            }
             JSObject share = LauncherCoordinator.consumePendingShare(ctx);
             JSObject echo = echoOf(share);
             if (hasBody(echo)) return ok(echo);
