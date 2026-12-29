@@ -258,6 +258,48 @@ public class CwsLauncherBridgePlugin extends Plugin {
         storageHost.onCreateDocumentResult(CwsStorageHost.REQ_CREATE, code, result != null ? result.getData() : null);
     }
 
+    /**
+     * WHY: WebView EyeDropper never receives its Activity result through
+     * Capacitor's BridgeActivity, leaving the browser-level EyeDropper stuck
+     * "already open". Launch the system picker ourselves and resolve with the
+     * returned ARGB color.
+     */
+    private void startEyeDropperPick(PluginCall call) {
+        Intent intent = new Intent("android.intent.action.OPEN_EYE_DROPPER");
+        try {
+            startActivityForResult(call, intent, "onEyeDropperPick");
+        } catch (Exception e) {
+            JSObject r = baseResult(false, "eyedropper:pick");
+            JSObject echo = new JSObject();
+            echo.put("error", e.getMessage() != null ? e.getMessage() : e.toString());
+            r.put("echo", echo);
+            call.resolve(r);
+        }
+    }
+
+    /** Capacitor 8 Activity Result callback for {@code eyedropper:pick}. */
+    @ActivityCallback
+    private void onEyeDropperPick(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        JSObject r = baseResult(false, "eyedropper:pick");
+        JSObject echo = new JSObject();
+        Intent data = result != null ? result.getData() : null;
+        int code = result != null ? result.getResultCode() : Activity.RESULT_CANCELED;
+        boolean picked =
+                code == Activity.RESULT_OK
+                        && data != null
+                        && data.hasExtra("android.intent.extra.COLOR");
+        if (picked) {
+            int color = data.getIntExtra("android.intent.extra.COLOR", 0);
+            r.put("ok", true);
+            echo.put("color", String.format(Locale.US, "#%06X", color & 0xFFFFFF));
+        } else {
+            echo.put("cancelled", true);
+        }
+        r.put("echo", echo);
+        call.resolve(r);
+    }
+
     /** Capacitor 8 Activity Result callback for {@code storage:open-document}. */
     @ActivityCallback
     private void onStorageOpenDocument(PluginCall call, ActivityResult result) {
@@ -288,6 +330,10 @@ public class CwsLauncherBridgePlugin extends Plugin {
         JSObject payload = call.getObject("payload", new JSObject());
         if (CwsProcessApi.CHANNEL.equals(channel) || "process.api".equals(channel)) {
             processApi(call);
+            return;
+        }
+        if ("eyedropper:pick".equals(channel)) {
+            startEyeDropperPick(call);
             return;
         }
         if ("widget:bind".equals(channel)) {
