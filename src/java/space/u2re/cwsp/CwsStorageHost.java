@@ -989,8 +989,10 @@ public final class CwsStorageHost {
     JSObject read(JSObject payload) {
         String root = payload != null ? payload.getString("root", "sdcard") : "sdcard";
         String path = payload != null ? payload.getString("path", "/") : "/";
-        if ("saf".equals(root)) return readSaf(path, resolveSafTree(payload));
-        return readSdcard(path);
+        long offset = payload != null ? payload.optLong("offset", 0L) : 0L;
+        long length = payload != null ? payload.optLong("length", 0L) : 0L;
+        if ("saf".equals(root)) return readSaf(path, resolveSafTree(payload), offset, length);
+        return readSdcard(path, offset, length);
     }
 
     /** content:// (FileProvider / SAF) so CWSP-document can ACTION_VIEW without copying bytes. */
@@ -1201,12 +1203,14 @@ public final class CwsStorageHost {
         if (name == null || name.isEmpty() || name.toLowerCase().startsWith("file:")) {
             name = !mapped.isEmpty() ? lastPathSegment(mapped) : "document.txt";
         }
+        long offset = payload != null ? payload.optLong("offset", 0L) : 0L;
+        long length = payload != null ? payload.optLong("length", 0L) : 0L;
         try (InputStream in = openReadableStreamMaybeDecoded(ctx, uri, raw.trim())) {
             if (in == null) {
                 echo.put("error", "unreadable");
                 r.put("ok", false);
             } else {
-                fillReadEcho(echo, in, name, guessMime(name), -1);
+                fillReadEcho(echo, in, name, guessMime(name), -1, offset, length);
             }
         } catch (Exception e) {
             Log.w(TAG, "readUri failed", e);
@@ -1732,7 +1736,7 @@ public final class CwsStorageHost {
         return r;
     }
 
-    private JSObject readSdcard(String path) {
+    private JSObject readSdcard(String path, long offset, long length) {
         JSObject r = base(true, "storage:read");
         JSObject echo = new JSObject();
         echo.put("root", "sdcard");
@@ -1753,7 +1757,7 @@ public final class CwsStorageHost {
                 return r;
             }
             try (FileInputStream in = new FileInputStream(file)) {
-                fillReadEcho(echo, in, file.getName(), guessMime(file.getName()), file.length());
+                fillReadEcho(echo, in, file.getName(), guessMime(file.getName()), file.length(), offset, length);
             } catch (Exception e) {
                 Log.w(TAG, "readSdcard failed", e);
                 echo.put("error", String.valueOf(e.getMessage()));
@@ -1774,7 +1778,7 @@ public final class CwsStorageHost {
         return r;
     }
 
-    private JSObject readSaf(String path, String stored) {
+    private JSObject readSaf(String path, String stored, long offset, long length) {
         JSObject r = base(true, "storage:read");
         JSObject echo = new JSObject();
         echo.put("root", "saf");
@@ -1808,7 +1812,7 @@ public final class CwsStorageHost {
                     echo.put("error", "unreadable");
                     r.put("ok", false);
                 } else {
-                    fillReadEcho(echo, in, name, guessMime(name), -1);
+                    fillReadEcho(echo, in, name, guessMime(name), -1, offset, length);
                 }
             }
         } catch (Exception e) {
@@ -1820,30 +1824,69 @@ public final class CwsStorageHost {
         return r;
     }
 
+    private static final int INLINE_ECHO_BYTES = 64 * 1024;
+    private static final int READ_CHUNK_BYTES = 64 * 1024;
+
     private static void fillReadEcho(JSObject echo, InputStream in, String name, String mime, long knownSize)
             throws Exception {
+        fillReadEcho(echo, in, name, mime, knownSize, 0L, 0L);
+    }
+
+    /**
+     * Small files return UTF-8 content/hex once. Large files return chunk metadata; JS reads
+     * fixed-size hex chunks via offset/length so Capacitor's bridge never carries multi-hundred-KB JSON.
+     */
+    private static void fillReadEcho(JSObject echo, InputStream in, String name, String mime, long knownSize,
+            long offset, long length) throws Exception {
+        String type = mime == null || mime.isEmpty() ? "application/octet-stream" : mime;
+        String safeName = name != null && !name.isEmpty() ? name : "file";
+        echo.put("name", safeName);
+        echo.put("mime", type);
+        if (length > 0L) {
+            if (offset > 0L) skipFully(in, offset);
+            int want = (int) Math.min(length, 1024L * 1024L);
+            ByteArrayOutputStream out = new ByteArrayOutputStream(want);
+            byte[] buf = new byte[Math.min(want, 32 * 1024)];
+            int remaining = want;
+            while (remaining > 0) {
+                int n = in.read(buf, 0, Math.min(buf.length, remaining));
+                if (n <= 0) break;
+                out.write(buf, 0, n);
+                remaining -= n;
+            }
+            byte[] bytes = out.toByteArray();
+            echo.put("chunk", true);
+            echo.put("offset", offset);
+            echo.put("bytes", bytes.length);
+            echo.put("hex", encodeCompactHex(bytes));
+            if (knownSize > 0L) echo.put("size", knownSize);
+            return;
+        }
+        if (knownSize > INLINE_ECHO_BYTES) {
+            echo.put("chunked", true);
+            echo.put("size", knownSize);
+            return;
+        }
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         byte[] buf = new byte[16 * 1024];
         long total = 0;
         int n;
         while ((n = in.read(buf)) > 0) {
             total += n;
-            if (total > MAX_READ_BYTES) {
-                throw new Exception("too large");
+            if (total > INLINE_ECHO_BYTES) {
+                echo.put("chunked", true);
+                echo.put("size", knownSize > 0L ? knownSize : -1L);
+                return;
             }
             out.write(buf, 0, n);
         }
         byte[] bytes = out.toByteArray();
-        String type = mime == null || mime.isEmpty() ? "application/octet-stream" : mime;
-        echo.put("name", name != null && !name.isEmpty() ? name : "file");
-        echo.put("mime", type);
-        echo.put("size", knownSize > 0 ? knownSize : bytes.length);
-        String lowerName = name != null ? name.toLowerCase() : "";
+        echo.put("size", knownSize > 0L ? knownSize : bytes.length);
+        String lowerName = safeName.toLowerCase();
         boolean binary = looksLikeBinary(type, lowerName, bytes);
-        /* WHY: data: base64 freezes Capacitor. Text stays UTF-8; binary is compact hex. */
+        /* WHY: one content field — duplicating text/content in the bridge JSON doubles large payloads. */
         if (!binary) {
             String utf8 = new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
-            echo.put("text", utf8);
             echo.put("content", utf8);
         } else {
             echo.put("binary", true);
@@ -1853,6 +1896,22 @@ public final class CwsStorageHost {
             } else {
                 echo.put("error", "too large");
             }
+        }
+    }
+
+    private static void skipFully(InputStream in, long count) throws Exception {
+        long remaining = count;
+        byte[] discard = null;
+        while (remaining > 0L) {
+            long skipped = in.skip(remaining);
+            if (skipped > 0L) {
+                remaining -= skipped;
+                continue;
+            }
+            if (discard == null) discard = new byte[16 * 1024];
+            int n = in.read(discard, 0, (int) Math.min(discard.length, remaining));
+            if (n <= 0) break;
+            remaining -= n;
         }
     }
 
@@ -1866,9 +1925,12 @@ public final class CwsStorageHost {
             }
         }
         if (name != null) {
-            if (name.endsWith(".pdf") || name.endsWith(".png") || name.endsWith(".jpg")
-                    || name.endsWith(".jpeg") || name.endsWith(".gif") || name.endsWith(".webp")
-                    || name.endsWith(".zip") || name.endsWith(".apk")) {
+            String nl = name.toLowerCase();
+            if (nl.endsWith(".pdf") || nl.endsWith(".png") || nl.endsWith(".jpg")
+                    || nl.endsWith(".jpeg") || nl.endsWith(".gif") || nl.endsWith(".webp")
+                    || nl.endsWith(".zip") || nl.endsWith(".apk")
+                    || nl.endsWith(".gz") || nl.endsWith(".gzip") || nl.endsWith(".svgz") || nl.endsWith(".br")
+                    || nl.endsWith(".bz") || nl.endsWith(".bz2")) {
                 return true;
             }
         }
@@ -1947,6 +2009,7 @@ public final class CwsStorageHost {
         if (n.endsWith(".gif")) return "image/gif";
         if (n.endsWith(".webp")) return "image/webp";
         if (n.endsWith(".svg")) return "image/svg+xml";
+        if (n.endsWith(".svgz")) return "application/gzip";
         if (n.endsWith(".pdf")) return "application/pdf";
         return "application/octet-stream";
     }

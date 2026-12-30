@@ -2760,7 +2760,7 @@ public final class LauncherCoordinator {
                 String name = firstPinString(share, "name");
                 if (name.isEmpty()) name = firstPinString(share, "title");
                 byte[] bytes = readShareFileBytes(disk);
-                boolean text = isTextShare(mime, name, url);
+                boolean text = isTextShare(mime, name, url) && !looksCompressedBytes(bytes);
                 if (text) {
                     /* WHY: Binder data: URLs drop in Document WebView — send UTF-8 here. */
                     if (bytes != null && bytes.length > 0 && bytes.length <= 256L * 1024) {
@@ -2786,16 +2786,43 @@ public final class LauncherCoordinator {
         return r;
     }
 
-    static boolean isTextShare(String mime, String name, String url) {
-        String m = mime != null ? mime.toLowerCase() : "";
-        if (m.startsWith("text/") || m.contains("markdown") || m.contains("json") || m.contains("xml")) {
+    static boolean looksCompressedBytes(byte[] bytes) {
+        if (bytes == null || bytes.length < 2) return false;
+        int b0 = bytes[0] & 0xff;
+        int b1 = bytes[1] & 0xff;
+        if (b0 == 0x1f && b1 == 0x8b) return true; // gzip (.gz/.svgz)
+        if (bytes.length >= 3 && b0 == 'B' && b1 == 'Z' && (bytes[2] & 0xff) == 'h') return true;
+        if (bytes.length >= 4 && b0 == 'P' && b1 == 'K'
+                && (bytes[2] == 3 || bytes[2] == 5) && (bytes[3] == 4 || bytes[3] == 6)) {
             return true;
         }
+        return false;
+    }
+
+    static boolean isTextShare(String mime, String name, String url) {
+        String m = mime != null ? mime.toLowerCase() : "";
         String n = name != null ? name : "";
         if (n.isEmpty() && url != null) n = url;
         n = n.toLowerCase();
         int slash = Math.max(n.lastIndexOf('/'), n.lastIndexOf('%'));
         String base = slash >= 0 ? n.substring(slash + 1) : n;
+        int q = base.indexOf('?');
+        if (q >= 0) base = base.substring(0, q);
+        int h = base.indexOf('#');
+        if (h >= 0) base = base.substring(0, h);
+        /* WHY: image/svg+xml contains "xml"; .svgz is gzip bytes and must stay binary. */
+        if (base.endsWith(".svgz") || base.endsWith(".gz") || base.endsWith(".gzip")
+                || base.endsWith(".br") || base.endsWith(".bz") || base.endsWith(".bz2")
+                || base.endsWith(".zip")) {
+            return false;
+        }
+        if (m.startsWith("audio/") || m.startsWith("video/")
+                || m.contains("gzip") || m.contains("zip") || m.contains("compress")) {
+            return false;
+        }
+        if (m.startsWith("text/") || m.contains("markdown") || m.contains("json") || m.contains("xml")) {
+            return true;
+        }
         return base.endsWith(".md")
                 || base.endsWith(".markdown")
                 || base.endsWith(".txt")
@@ -2956,8 +2983,7 @@ public final class LauncherCoordinator {
                 echo.put("mime", mime);
                 echo.put("name", name);
                 /* WHY: data: base64 on this channel froze Capacitor — text files go as UTF-8. */
-                if (isTextShare(mime, name, url)) {
-                    echo.put("text", new String(bytes, 0, off, StandardCharsets.UTF_8));
+                if (isTextShare(mime, name, url) && !looksCompressedBytes(bytes)) {
                     echo.put("content", new String(bytes, 0, off, StandardCharsets.UTF_8));
                 } else {
                     echo.put("data", "data:" + mime + ";base64," + Base64.encodeToString(bytes, Base64.NO_WRAP));

@@ -25,6 +25,8 @@ final class CwsDocumentLoad {
         if (uri.isEmpty()) uri = str(payload, "url");
         String path = str(payload, "path");
         if (path.isEmpty()) path = str(payload, "virtualPath");
+        long offset = payload != null ? payload.optLong("offset", 0L) : 0L;
+        long length = payload != null ? payload.optLong("length", 0L) : 0L;
 
         if (pending || (uri.isEmpty() && path.isEmpty())) {
             /* App Links are routes, not documents — leave the stash for JS routing. */
@@ -33,6 +35,26 @@ final class CwsDocumentLoad {
             }
             JSObject share = LauncherCoordinator.consumePendingShare(ctx);
             JSObject echo = echoOf(share);
+            if (length > 0L) {
+                byte[] rangeStash = LauncherCoordinator.pendingShareBytes(ctx);
+                if (rangeStash != null && rangeStash.length > 0) {
+                    if (echo == null) echo = new JSObject();
+                    String mime = first(echo, "mime", "name");
+                    String name = str(echo, "name");
+                    if (name.isEmpty()) name = str(echo, "title");
+                    int start = (int) Math.max(0L, Math.min((long) rangeStash.length, offset));
+                    int end = (int) Math.max((long) start, Math.min((long) rangeStash.length, start + Math.min(length, 1024L * 1024L)));
+                    byte[] slice = java.util.Arrays.copyOfRange(rangeStash, start, end);
+                    echo.put("chunk", true);
+                    echo.put("offset", (long) start);
+                    echo.put("bytes", slice.length);
+                    echo.put("hex", CwsStorageHost.encodeCompactHex(slice));
+                    echo.put("size", (long) rangeStash.length);
+                    echo.put("name", name.isEmpty() ? "shared.txt" : name);
+                    echo.put("mime", mime == null || mime.isEmpty() ? "application/octet-stream" : mime);
+                    return ok(echo);
+                }
+            }
             if (hasBody(echo)) return ok(echo);
             byte[] stash = LauncherCoordinator.pendingShareBytes(ctx);
             if (stash != null && stash.length > 0) {
@@ -40,11 +62,17 @@ final class CwsDocumentLoad {
                 String mime = first(echo, "mime", "name");
                 String name = str(echo, "name");
                 if (name.isEmpty()) name = str(echo, "title");
-                boolean text = LauncherCoordinator.isTextShare(mime, name, first(echo, "url", "uri"));
+                boolean text = LauncherCoordinator.isTextShare(mime, name, first(echo, "url", "uri"))
+                        && !LauncherCoordinator.looksCompressedBytes(stash);
+                if (text && stash.length > 64 * 1024) {
+                    echo.put("chunked", true);
+                    echo.put("size", (long) stash.length);
+                    echo.put("name", name.isEmpty() ? "shared.txt" : name);
+                    echo.put("mime", mime == null || mime.isEmpty() ? "text/plain" : mime);
+                    return ok(echo);
+                }
                 if (text) {
-                    String utf8 = new String(stash, java.nio.charset.StandardCharsets.UTF_8);
-                    echo.put("content", utf8);
-                    echo.put("text", utf8);
+                    echo.put("content", new String(stash, java.nio.charset.StandardCharsets.UTF_8));
                 } else if (stash.length <= CwsStorageHost.MAX_HEX_ECHO_BYTES) {
                     echo.put("hex", CwsStorageHost.encodeCompactHex(stash));
                     echo.put("binary", true);
@@ -63,7 +91,10 @@ final class CwsDocumentLoad {
 
         String lastError = "";
         if (!uri.isEmpty() && (uri.startsWith("content:") || uri.startsWith("file:"))) {
-            JSObject got = storage.readUri(payloadOf("uri", uri));
+            JSObject range = payloadOf("uri", uri);
+            range.put("offset", offset);
+            range.put("length", length);
+            JSObject got = storage.readUri(range);
             if (hasBody(echoOf(got))) return ok(echoOf(got));
             String err = errorOf(got);
             if (!err.isEmpty()) lastError = err;
@@ -76,7 +107,7 @@ final class CwsDocumentLoad {
         }
 
         if (!path.isEmpty()) {
-            JSObject got = readVirtual(storage, path);
+            JSObject got = readVirtual(storage, path, offset, length);
             if (hasBody(echoOf(got))) return ok(echoOf(got));
             String err = errorOf(got);
             if (!err.isEmpty()) lastError = err;
@@ -91,7 +122,7 @@ final class CwsDocumentLoad {
         return str(echo, "error");
     }
 
-    private static JSObject readVirtual(CwsStorageHost storage, String raw) {
+    private static JSObject readVirtual(CwsStorageHost storage, String raw, long offset, long length) {
         String path = raw != null ? raw.trim() : "";
         String root = "sdcard";
         String rel = path;
@@ -121,6 +152,8 @@ final class CwsDocumentLoad {
         pl.put("root", root);
         pl.put("path", rel);
         if (!mountId.isEmpty()) pl.put("mountId", mountId);
+        if (offset > 0L) pl.put("offset", offset);
+        if (length > 0L) pl.put("length", length);
         return storage.read(pl);
     }
 
@@ -130,12 +163,11 @@ final class CwsDocumentLoad {
         r.put("channel", "document:load");
         if (echo != null) {
             r.put("echo", echo);
-            /* WHY: flatten — Capacitor sometimes delivers nested echo as a JSON string. */
-            String content = first(echo, "content", "text");
-            if (!content.isEmpty()) {
-                r.put("content", content);
-                r.put("text", content);
-            }
+            /*
+             * INVARIANT: never duplicate large content/text/hex at top level. JS capacitorInvoke
+             * merges echo into its result; duplicating here doubled bridge payloads and broke
+             * ~300KB files on Android WebView.
+             */
             String uri = first(echo, "uri", "url");
             if (!uri.isEmpty()) {
                 r.put("uri", uri);
@@ -151,17 +183,12 @@ final class CwsDocumentLoad {
             if (!name.isEmpty()) r.put("name", name);
             String mime = str(echo, "mime");
             if (!mime.isEmpty()) r.put("mime", mime);
-            String hex = str(echo, "hex");
-            if (!hex.isEmpty()) r.put("hex", hex);
-            try {
-                if (echo.has("binary")) r.put("binary", echo.get("binary"));
-            } catch (Exception ignored) {
-                /* optional */
-            }
-            try {
-                if (echo.has("stashedAt")) r.put("stashedAt", echo.get("stashedAt"));
-            } catch (Exception ignored) {
-                /* optional */
+            for (String key : new String[] { "chunked", "chunk", "size", "offset", "bytes", "binary", "stashedAt" }) {
+                try {
+                    if (echo.has(key)) r.put(key, echo.get(key));
+                } catch (Exception ignored) {
+                    /* optional */
+                }
             }
         }
         return r;
@@ -202,10 +229,15 @@ final class CwsDocumentLoad {
 
     private static boolean hasBody(JSObject echo) {
         if (echo == null) return false;
-            String content = first(echo, "content", "text");
-            if (content != null && !content.isEmpty()) return true;
-            String hex = str(echo, "hex");
-            return hex != null && !hex.isEmpty();
+        try {
+            if (echo.optBoolean("chunked", false) || echo.optBoolean("chunk", false)) return true;
+        } catch (Exception ignored) {
+            /* optional */
+        }
+        String content = first(echo, "content", "text");
+        if (content != null && !content.isEmpty()) return true;
+        String hex = str(echo, "hex");
+        return hex != null && !hex.isEmpty();
     }
 
     private static JSObject payloadOf(String key, String value) {
