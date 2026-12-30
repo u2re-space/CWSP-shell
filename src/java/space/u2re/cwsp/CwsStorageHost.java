@@ -746,7 +746,20 @@ public final class CwsStorageHost {
             InputStream fileIn = openOsFile(uri.getPath());
             if (fileIn != null) return fileIn;
         }
-        return openOsFile(unwrapEmbeddedFileOsPath(uri));
+        InputStream osFile = openOsFile(unwrapEmbeddedFileOsPath(uri));
+        if (osFile != null) return osFile;
+        /* WHY: real zero-byte content:// files have no first byte — earlier probes skipped them as wrappers. */
+        return openResolverAllowEmpty(ctx, uri);
+    }
+
+    /** Last-resort stream for an existing empty document (openInputStream returns EOF, not an error). */
+    private static InputStream openResolverAllowEmpty(Context ctx, Uri uri) {
+        if (ctx == null || uri == null) return null;
+        try {
+            return ctx.getContentResolver().openInputStream(uri);
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     /** WHY: FileProvider {@code openInputStream} is often a 0-byte wrapper; PFD has the real length. */

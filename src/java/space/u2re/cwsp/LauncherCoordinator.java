@@ -2676,8 +2676,8 @@ public final class LauncherCoordinator {
                 out.write(buf, 0, n);
             }
             out.flush();
-            /* WHY: FileProvider can open a 0-byte stream; dest.isFile() was true and JS acked empty. */
-            return dest.isFile() && dest.length() > 0;
+            /* WHY: a real zero-byte file must still count as a copied document (empty body). */
+            return dest.isFile();
         } catch (Exception e) {
             Log.w(TAG, "copyShareUriToDisk failed", e);
             try {
@@ -2754,7 +2754,7 @@ public final class LauncherCoordinator {
                 }
             }
             File disk = pendingShareFile(ctx);
-            if (disk != null && disk.isFile() && disk.length() > 0) {
+            if (disk != null && disk.isFile()) {
                 hasFile = true;
                 String mime = firstPinString(share, "mime");
                 String name = firstPinString(share, "name");
@@ -2763,12 +2763,14 @@ public final class LauncherCoordinator {
                 boolean text = isTextShare(mime, name, url) && !looksCompressedBytes(bytes);
                 if (text) {
                     /* WHY: Binder data: URLs drop in Document WebView — send UTF-8 here. */
-                    if (bytes != null && bytes.length > 0 && bytes.length <= 256L * 1024) {
+                    if (bytes != null && bytes.length <= 256L * 1024) {
                         echo.put("content", new String(bytes, StandardCharsets.UTF_8));
                     }
                 } else if (bytes != null && bytes.length > 0 && bytes.length <= CwsStorageHost.MAX_HEX_ECHO_BYTES) {
                     echo.put("hex", CwsStorageHost.encodeCompactHex(bytes));
                     echo.put("binary", true);
+                } else if (bytes != null && bytes.length == 0) {
+                    echo.put("content", "");
                 }
             }
             echo.put("hasFile", hasFile);
@@ -2852,7 +2854,8 @@ public final class LauncherCoordinator {
     }
 
     private static byte[] readShareFileBytes(File disk) {
-        if (disk == null || !disk.isFile() || disk.length() <= 0) return null;
+        if (disk == null || !disk.isFile()) return null;
+        if (disk.length() <= 0) return new byte[0];
         FileInputStream in = null;
         try {
             in = new FileInputStream(disk);
