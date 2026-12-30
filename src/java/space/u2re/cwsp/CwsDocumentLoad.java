@@ -236,6 +236,12 @@ final class CwsDocumentLoad {
         }
         String content = first(echo, "content", "text");
         if (content != null && !content.isEmpty()) return true;
+        /* WHY: zero-byte / whitespace-only text files have an explicit empty content field. */
+        try {
+            if ((echo.has("content") || echo.has("text")) && str(echo, "error").isEmpty()) return true;
+        } catch (Exception ignored) {
+            /* optional */
+        }
         String hex = str(echo, "hex");
         return hex != null && !hex.isEmpty();
     }
