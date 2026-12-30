@@ -50,7 +50,6 @@
         "last 1 edge version"
     ],
     "devDependencies": {
-        "@capgo/capacitor-widget-kit": "^8.2.2",
         "@cap-js-community/websocket": "^1.7.1",
         "@capacitor/android": "^8.5.2-nightly-20260904T151235.0",
         "@capacitor/app-launcher": "^8.0.1",
@@ -67,6 +66,7 @@
         "@capacitor/splash-screen": "^8.0.2",
         "@capacitor/status-bar": "^8.0.3",
         "@capacitor/text-zoom": "^8.0.1",
+        "@capgo/capacitor-widget-kit": "^8.2.2",
         "@jsquash/jpeg": ">=1.6.0",
         "@jsquash/png": ">=3.1.1",
         "@phosphor-icons/core": ">=2.1.1",
@@ -81,7 +81,7 @@
         "cssnano": ">=9.0.3",
         "cssnano-preset-advanced": "^9.0.3",
         "culori": ">=4.0.2",
-        "docx": "^9.13.0",
+        "docx": "^9.22.0",
         "dompurify": ">=3.4.14",
         "esbuild": ">=0.28.2",
         "fflate": "^0.8.3",
