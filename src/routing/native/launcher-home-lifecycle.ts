@@ -112,12 +112,13 @@ export function handleLauncherBackPress(): boolean {
     if (!isLauncherSku()) return false;
     const hooks = hookSlot().get();
 
-    if (hooks?.isAppMenuOpen?.()) {
-        hooks.closeAppMenu?.();
+    /* WHY: active closeables (chrome flyouts/modals) take priority over the app menu. */
+    if (hooks?.tryConsumeBack?.()) {
         return true;
     }
 
-    if (hooks?.tryConsumeBack?.()) {
+    if (hooks?.isAppMenuOpen?.()) {
+        hooks.closeAppMenu?.();
         return true;
     }
 
